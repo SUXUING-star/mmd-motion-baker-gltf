@@ -137,3 +137,36 @@ export function generateAutoBlinkKeyframes(
     .sort((a, b) => a[0] - b[0])
     .map(([frame, value]) => ({ frame, value }));
 }
+
+/**
+ * 当时间轴因补帧/降帧改变总帧跨度时，按比例同步拉伸用户手调表情关键帧位置
+ */
+export function scaleExpressionTracks(
+  tracks: ExpressionTrack[],
+  prevSpan: number,
+  nextSpan: number
+): ExpressionTrack[] {
+  if (prevSpan <= 0 || nextSpan <= 0 || prevSpan === nextSpan) return tracks;
+
+  return tracks.map((track) => {
+    if (track.keyframes.length === 0) return track;
+
+    const dedup = new Map<number, number>();
+    for (const kf of track.keyframes) {
+      const scaledFrame = Math.max(
+        0,
+        Math.min(nextSpan, Math.round((kf.frame / prevSpan) * nextSpan))
+      );
+      dedup.set(scaledFrame, kf.value);
+    }
+
+    const keyframes = Array.from(dedup.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([frame, value]) => ({ frame, value }));
+
+    return {
+      ...track,
+      keyframes,
+    };
+  });
+}

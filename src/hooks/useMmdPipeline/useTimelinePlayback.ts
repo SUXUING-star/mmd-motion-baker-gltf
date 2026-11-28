@@ -78,7 +78,7 @@ export function useTimelinePlayback(
 
   const stopPlayback = useCallback(() => {
     if (timerRef.current !== null) {
-      clearInterval(timerRef.current);
+      cancelAnimationFrame(timerRef.current);
       timerRef.current = null;
     }
     isPlayingRef.current = false;
@@ -186,28 +186,54 @@ export function useTimelinePlayback(
 
       isPlayingRef.current = true;
       setIsPlaying(true);
-      const intervalMs = Math.round(1000 / (fpsRef.current || 30));
 
-      timerRef.current = window.setInterval(() => {
-        const start = startFrameRef.current;
-        const end = endFrameRef.current;
-        const loopRestart = loopRestartFrameRef.current;
-        const isBakedLoop = loopRestart !== null && loopRestart >= start && loopRestart < end;
-        const restartTarget = isBakedLoop ? loopRestart : start;
+      let lastMs = performance.now();
+      let accSec = 0;
 
-        let next = currentFrameRef.current + 1;
-        if (isBakedLoop ? next >= end : next > end) {
-          next = restartTarget;
-        } else if (next < start) {
-          next = start;
+      const tick = (nowMs: number) => {
+        if (!isPlayingRef.current) return;
+
+        const targetFps = fpsRef.current || 30;
+        const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastMs) / 1000));
+        lastMs = nowMs;
+        accSec += dtSec;
+
+        const frameStep = Math.floor(accSec * targetFps);
+        if (frameStep > 0) {
+          accSec -= frameStep / targetFps;
+
+          const start = startFrameRef.current;
+          const end = endFrameRef.current;
+          const loopRestart = loopRestartFrameRef.current;
+          const isBakedLoop = loopRestart !== null && loopRestart >= start && loopRestart < end;
+          const restartTarget = isBakedLoop ? loopRestart : start;
+          const spanLen = isBakedLoop
+            ? Math.max(1, end - restartTarget)
+            : Math.max(1, end - start + 1);
+
+          let next = currentFrameRef.current + frameStep;
+          if (next < start) {
+            next = start;
+          } else if (isBakedLoop ? next >= end : next > end) {
+            const overflow = isBakedLoop ? next - end : next - end - 1;
+            next = restartTarget + (overflow % spanLen);
+          }
+
+          if (next !== currentFrameRef.current) {
+            currentFrameRef.current = next;
+            setCurrentFrame(next);
+            renderFrame(next);
+          }
         }
-        currentFrameRef.current = next;
-        setCurrentFrame(next);
-        renderFrame(next);
-      }, intervalMs);
+
+        timerRef.current = window.requestAnimationFrame(tick);
+      };
+
+      timerRef.current = window.requestAnimationFrame(tick);
     },
     [renderFrame, stopPlayback]
   );
+
 
   const togglePlay = useCallback(() => {
     if (isPlayingRef.current) {

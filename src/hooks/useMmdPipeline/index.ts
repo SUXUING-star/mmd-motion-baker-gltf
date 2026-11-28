@@ -1,13 +1,12 @@
 // src/hooks/useMmdPipeline/index.ts
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { I18N, Lang } from '../../i18n';
 import { ModelMorphInfo } from '../../types/types';
 import { ExpressionTrack } from '../../utils/expressionTrackEvaluator';
 import { VrmaMetaOptions } from '../../utils/motionExporter';
 import { smoothAnimationClip } from '../../utils/motionSmoother';
-import { VmdExpressionTrackSummary } from '../../utils/vmdExpressionAnalyzer';
-import { VmdFileSummary } from '../../utils/vmdMerger';
+import { analyzeVmdExpressions, VmdExpressionTrackSummary } from '../../utils/vmdExpressionAnalyzer';
 import { LoopController, useLoopController } from './useLoopController';
 import {
   BakerThreeBridge,
@@ -45,20 +44,16 @@ export interface MmdPipeline {
   exportingType: string | null;
   customPmxFile: File | null;
   vmdFile: File | null;
-  activePmxTarget: File | string;
-  vmdEntries: VmdFileSummary[];
+  vmdEntries: ReturnType<typeof useMmdFiles>['vmdEntries'];
   skippedCameraNames: string[];
-  selectMotionFiles: (
-    files: File[],
-    bakeTargetType?: 'motion' | 'camera',
-    mode?: 'auto' | 'replace' | 'append'
-  ) => Promise<void>;
-  removeVmdEntry: (index: number) => void;
-  clearVmdFiles: () => void;
-  activeVmdTarget: File | File[] | string; // 替换原 File | string
+  activePmxTarget: File | string;
+  activeVmdTarget: File | File[] | string;
   availableMorphs: ModelMorphInfo[];
   selectPmx: (file: File | null, extraFiles?: File[]) => void;
   selectVmd: (file: File) => void;
+  selectMotionFiles: ReturnType<typeof useMmdFiles>['selectMotionFiles'];
+  removeVmdEntry: (index: number) => void;
+  clearVmdFiles: () => void;
   resetPmx: () => void;
   timeline: TimelineController;
   loop: LoopController;
@@ -80,7 +75,8 @@ export function useMmdPipeline(
   defaultPmxPath: string,
   defaultVmdPath: string,
   lang: Lang = 'zh',
-  expressionTracks: ExpressionTrack[] = []
+  expressionTracks: ExpressionTrack[] = [],
+  onTimelineScale?: (prevSpan: number, nextSpan: number) => void
 ): MmdPipeline {
   const t = useMemo(() => I18N[lang], [lang]);
 
@@ -109,23 +105,51 @@ export function useMmdPipeline(
   const loop = useLoopController({
     getBaseLandmarkData: smoothing.getSmoothedLandmarkData,
     sessionVersion: baker.sessionVersion,
-    smoothRevision: smoothing.smoothRevision,
     playback,
   });
   const root = useRootPostProcess({
     getActiveLandmarkData: loop.getActiveLandmarkData,
     sessionVersion: baker.sessionVersion,
+    smoothRevision: smoothing.smoothRevision,
     isLoopBaked: loop.isLoopBaked,
     maxFrames: playback.timeline.maxFrames,
     startFrame: playback.startFrame,
     endFrame: playback.endFrame,
   });
 
+  // 记录补帧前的基础帧数与当前总帧数，用于精确按比例拉伸循环区间与手调表情关键帧
+  const prevBaseFramesRef = useRef<number>(0);
+  const prevActiveFramesRef = useRef<number>(0);
+  const onTimelineScaleRef = useRef(onTimelineScale);
+  onTimelineScaleRef.current = onTimelineScale;
+
+  useEffect(() => {
+    if (smoothing.smoothRevision === 0) {
+      prevBaseFramesRef.current = baker.rawLandmarkDataRef.current?.totalFrames || 0;
+      prevActiveFramesRef.current = playback.timeline.maxFrames || prevBaseFramesRef.current;
+    }
+  }, [baker.sessionVersion, playback.timeline.maxFrames, smoothing.smoothRevision, baker.rawLandmarkDataRef]);
+
   useEffect(() => {
     if (smoothing.smoothRevision === 0) return;
+
     const smoothed = smoothing.getSmoothedLandmarkData();
     if (!smoothed) return;
-    playback.updateTimelineDataPreserveRange(smoothed);
+
+    const prevBaseTotal = prevBaseFramesRef.current || baker.rawLandmarkDataRef.current?.totalFrames || smoothed.totalFrames;
+    const prevActiveTotal = prevActiveFramesRef.current || playback.timeline.maxFrames || prevBaseTotal;
+
+    const finalActive = loop.syncWithSmoothedBase(smoothed, prevBaseTotal);
+    const nextActiveTotal = finalActive.totalFrames;
+
+    prevBaseFramesRef.current = smoothed.totalFrames;
+    prevActiveFramesRef.current = nextActiveTotal;
+
+    playback.updateTimelineDataPreserveRange(finalActive);
+
+    if (prevActiveTotal > 1 && nextActiveTotal > 1 && prevActiveTotal !== nextActiveTotal) {
+      onTimelineScaleRef.current?.(prevActiveTotal - 1, nextActiveTotal - 1);
+    }
 
     if (baker.rawAnimationClipRef.current && threeBridge.updateAnimationClip) {
       const nextClip = smoothAnimationClip(
@@ -140,6 +164,27 @@ export function useMmdPipeline(
   useEffect(() => {
     playback.bindRootOffsetEvaluators(root.getFrameOffsetMmd, root.getFrameOffsetMeters);
   }, [playback, root.getFrameOffsetMmd, root.getFrameOffsetMeters]);
+
+  // 关键修复：VMD 表情轨摘要与逐帧权重实时跟随平滑/补帧/循环后的 activeData，不再卡死在原始 30fps
+  const vmdExpressionTracks = useMemo(() => {
+    if (playback.timeline.maxFrames <= 0) return [];
+    const active = loop.getActiveLandmarkData();
+    return active ? analyzeVmdExpressions(active) : [];
+  }, [
+    playback.timeline.maxFrames,
+    baker.sessionVersion,
+    smoothing.smoothRevision,
+    loop.isLoopBaked,
+    loop.getActiveLandmarkData,
+  ]);
+
+  const getFrameVmdExpressions = useCallback(
+    (frame: number): Record<string, number> => {
+      const active = loop.getActiveLandmarkData();
+      return active?.frames[frame]?.expressions || {};
+    },
+    [loop.getActiveLandmarkData]
+  );
 
   const exporter = useMotionExporter({
     bakeTargetType: baker.bakeTargetType,
@@ -164,23 +209,23 @@ export function useMmdPipeline(
     progress: baker.progress,
     processing: baker.processing,
     availableMorphs: baker.availableMorphs,
-    vmdExpressionTracks: baker.vmdExpressionTracks,
-    getFrameVmdExpressions: baker.getFrameVmdExpressions,
+    vmdExpressionTracks,
+    getFrameVmdExpressions,
     startBake: baker.startBake,
     loadDefaultDemo: baker.loadDefaultDemo,
 
     customPmxFile: files.customPmxFile,
     vmdFile: files.vmdFile,
+    vmdEntries: files.vmdEntries,
+    skippedCameraNames: files.skippedCameraNames,
     activePmxTarget: files.activePmxTarget,
     activeVmdTarget: files.activeVmdTarget,
     selectPmx: files.selectPmx,
     selectVmd: files.selectVmd,
-    resetPmx: files.resetPmx,
-    vmdEntries: files.vmdEntries,
-    skippedCameraNames: files.skippedCameraNames,
     selectMotionFiles: files.selectMotionFiles,
     removeVmdEntry: files.removeVmdEntry,
     clearVmdFiles: files.clearVmdFiles,
+    resetPmx: files.resetPmx,
 
     timeline: playback.timeline,
     loop: loop.loop,

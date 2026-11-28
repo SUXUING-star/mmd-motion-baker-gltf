@@ -2,10 +2,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { LandmarkData } from '../../types/types';
 import {
-    analyzeRootPostProcess,
-    DEFAULT_ROOT_POST_PROCESS,
-    RootDiagnosticStats,
-    RootPostProcessConfig,
+  analyzeRootPostProcess,
+  DEFAULT_ROOT_POST_PROCESS,
+  RootDiagnosticStats,
+  RootPostProcessConfig,
 } from '../../utils/rootPostProcess';
 
 export interface RootPostProcessController {
@@ -19,6 +19,7 @@ export interface RootPostProcessController {
 interface UseRootPostProcessParams {
   getActiveLandmarkData: () => LandmarkData | null;
   sessionVersion: number;
+  smoothRevision: number;
   isLoopBaked: boolean;
   maxFrames: number;
   startFrame: number;
@@ -28,6 +29,7 @@ interface UseRootPostProcessParams {
 export function useRootPostProcess({
   getActiveLandmarkData,
   sessionVersion,
+  smoothRevision,
   isLoopBaked,
   maxFrames,
   startFrame,
@@ -44,7 +46,16 @@ export function useRootPostProcess({
     const data = getActiveLandmarkData();
     if (!data) return null;
     return analyzeRootPostProcess(data, config, startFrame, endFrame);
-  }, [getActiveLandmarkData, sessionVersion, isLoopBaked, maxFrames, config, startFrame, endFrame]);
+  }, [
+    getActiveLandmarkData,
+    sessionVersion,
+    smoothRevision,
+    isLoopBaked,
+    maxFrames,
+    config,
+    startFrame,
+    endFrame,
+  ]);
 
   const updateConfig = useCallback((patch: Partial<RootPostProcessConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));

@@ -24,7 +24,6 @@ export interface LoopController {
 interface UseLoopControllerParams {
   getBaseLandmarkData: () => LandmarkData | null;
   sessionVersion: number;
-  smoothRevision: number;
   playback: {
     timeline: TimelineController;
     startFrame: number;
@@ -36,7 +35,6 @@ interface UseLoopControllerParams {
 export function useLoopController({
   getBaseLandmarkData,
   sessionVersion,
-  smoothRevision,
   playback,
 }: UseLoopControllerParams) {
   const [candidates, setCandidates] = useState<LoopCandidate[]>([]);
@@ -48,6 +46,8 @@ export function useLoopController({
   const sessionVersionRef = useRef<number>(sessionVersion);
   sessionVersionRef.current = sessionVersion;
   const isBakedRef = useRef<boolean>(false);
+  const regionRef = useRef<LoopRegionConfig | null>(null);
+  regionRef.current = region;
 
   useEffect(() => {
     stitchedLandmarkDataRef.current = null;
@@ -56,15 +56,6 @@ export function useLoopController({
     setRegion(null);
     setIsBaked(false);
   }, [sessionVersion]);
-
-  useEffect(() => {
-    if (smoothRevision === 0) return;
-    stitchedLandmarkDataRef.current = null;
-    isBakedRef.current = false;
-    setCandidates([]);
-    setRegion(null);
-    setIsBaked(false);
-  }, [smoothRevision]);
 
   useEffect(() => {
     if (!isBaked && region) {
@@ -159,6 +150,56 @@ export function useLoopController({
     }
   }, [getBaseLandmarkData, region, updateTimelineData, timeline]);
 
+  /**
+   * 补帧改变基础帧数后，等比拉伸候选段、循环区间；若之前已烘焙循环则自动基于平滑后的数据重烘焙
+   */
+  const syncWithSmoothedBase = useCallback(
+    (nextBase: LandmarkData, prevBaseTotal: number): LandmarkData => {
+      const nextBaseTotal = nextBase.totalFrames;
+      const prevSpan = Math.max(1, prevBaseTotal - 1);
+      const nextSpan = Math.max(1, nextBaseTotal - 1);
+
+      const scaleIdx = (f: number) =>
+        prevBaseTotal > 1 && nextBaseTotal > 1 && prevBaseTotal !== nextBaseTotal
+          ? Math.max(0, Math.min(nextSpan, Math.round((f / prevSpan) * nextSpan)))
+          : Math.max(0, Math.min(nextSpan, f));
+
+      setCandidates((prev) =>
+        prev.map((c) => ({
+          ...c,
+          startFrame: scaleIdx(c.startFrame),
+          endFrame: scaleIdx(c.endFrame),
+        }))
+      );
+
+      const curRegion = regionRef.current;
+      let nextRegion: LoopRegionConfig | null = curRegion;
+      if (curRegion) {
+        const s = scaleIdx(curRegion.startFrame);
+        const e = Math.max(s + 1 <= nextSpan ? s + 1 : s, scaleIdx(curRegion.endFrame));
+        nextRegion = { ...curRegion, startFrame: s, endFrame: e };
+        setRegion(nextRegion);
+      }
+
+      if (isBakedRef.current && nextRegion) {
+        const stitched = applyLoopSegmentToLandmarkData(
+          nextBase,
+          nextRegion.startFrame,
+          nextRegion.endFrame,
+          nextRegion.blendDuration,
+          nextRegion.inPlace
+        );
+        stitchedLandmarkDataRef.current = stitched;
+        stitchedSessionRef.current = sessionVersionRef.current;
+        return stitched;
+      }
+
+      stitchedLandmarkDataRef.current = null;
+      return nextBase;
+    },
+    []
+  );
+
   const getActiveLandmarkData = useCallback((): LandmarkData | null => {
     if (
       isBakedRef.current &&
@@ -213,5 +254,6 @@ export function useLoopController({
     loopRegion: region,
     isLoopBaked: isBaked,
     getActiveLandmarkData,
+    syncWithSmoothedBase,
   };
 }

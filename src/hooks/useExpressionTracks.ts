@@ -7,6 +7,7 @@ import {
     ExpressionKeyframe,
     ExpressionTrack,
     generateAutoBlinkKeyframes,
+    scaleExpressionTracks,
 } from '../utils/expressionTrackEvaluator';
 
 export interface ExpressionTracksController {
@@ -23,6 +24,7 @@ export interface ExpressionTracksController {
     keyframes: ExpressionKeyframe[],
     interpolation?: ExpressionInterpolation
   ) => void;
+  scaleTracks: (prevSpan: number, nextSpan: number) => void;
   muteTrack: (name: string, maxFrames: number) => void;
   extractVmdTrack: (
     name: string,
@@ -243,6 +245,11 @@ export function useExpressionTracks(): ExpressionTracksController {
     [updateTrack]
   );
 
+  const scaleTracks = useCallback((prevSpan: number, nextSpan: number) => {
+    if (prevSpan <= 0 || nextSpan <= 0 || prevSpan === nextSpan) return;
+    setTracks((prev) => scaleExpressionTracks(prev, prevSpan, nextSpan));
+  }, []);
+
   const muteTrack = useCallback(
     (name: string, maxFrames: number) => {
       const lastFrame = Math.max(0, maxFrames - 1);
@@ -408,6 +415,7 @@ export function useExpressionTracks(): ExpressionTracksController {
     removeKeyframe,
     setInterpolation,
     setTrackKeyframes,
+    scaleTracks,
     muteTrack,
     extractVmdTrack,
     replaceTrack,
