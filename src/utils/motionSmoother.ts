@@ -1,6 +1,8 @@
 // src/utils/motionSmoother.ts
 import * as THREE from 'three';
+import { HUMANOID_BONES, HumanoidBoneName } from '../types/boneMapping';
 import { LandmarkData, LandmarkFrame } from '../types/types';
+import { LandmarkDataWithSmpl, SmplDirectRotationData } from './pointCloudBaker';
 import { computeMmdScaleAndClearance } from './rootPostProcess';
 
 export type TargetFpsMode = 'raw' | '2x' | '60' | '120';
@@ -124,7 +126,6 @@ export function detectDroppedFrameIndices(
         runEnd++;
       }
       const runLen = runEnd - runStart + 1;
-      // 只有短时冻结且之后恢复明显运动时，才认定为丢帧重复区间
       if (runLen <= maxDropGap && maxMoveMeters[runEnd + 1] > dropThresholdMeters * 1.5) {
         for (let k = runStart; k <= runEnd; k++) {
           dropped.add(k);
@@ -208,6 +209,105 @@ function evaluatePchipAtInterval(
 }
 
 /**
+ * 同步重采样 SMPL 原生旋转与骨盆位移（支持丢帧锚点重采样 + 60fps/120fps SLERP 补帧）
+ */
+function resampleSmplDirectRotations(
+  smplDirect: SmplDirectRotationData,
+  anchorIndices: number[],
+  anchorTimes: number[],
+  targetTimes: number[]
+): SmplDirectRotationData {
+  const m = anchorIndices.length;
+  const outCount = targetTimes.length;
+
+  const segIndices = new Int32Array(outCount);
+  const alphas = new Float32Array(outCount);
+  let cursor = 0;
+  for (let j = 0; j < outCount; j++) {
+    const t = targetTimes[j];
+    while (cursor + 1 < m - 1 && anchorTimes[cursor + 1] < t) {
+      cursor++;
+    }
+    segIndices[j] = cursor;
+    const t0 = anchorTimes[cursor];
+    const t1 = anchorTimes[Math.min(m - 1, cursor + 1)];
+    alphas[j] = Math.max(0, Math.min(1, t1 - t0 > 1e-6 ? (t - t0) / (t1 - t0) : 0));
+  }
+
+  // 1. PCHIP 插值骨盆位置
+  const outHips = new Array<number>(outCount * 3);
+  for (let axis = 0; axis < 3; axis++) {
+    const vals = new Float32Array(m);
+    for (let i = 0; i < m; i++) {
+      vals[i] = smplDirect.hipsPositions[anchorIndices[i] * 3 + axis] ?? 0;
+    }
+    if (m === 1) {
+      for (let j = 0; j < outCount; j++) outHips[j * 3 + axis] = vals[0];
+    } else {
+      const tangents = computePchipTangents(anchorTimes, vals);
+      for (let j = 0; j < outCount; j++) {
+        outHips[j * 3 + axis] = evaluatePchipAtInterval(
+          anchorTimes,
+          vals,
+          tangents,
+          segIndices[j],
+          targetTimes[j]
+        );
+      }
+    }
+  }
+
+  // 2. SLERP 插值 52 根骨骼局部四元数
+  const outQuats: Record<HumanoidBoneName, number[]> = {} as any;
+  const qA = new THREE.Quaternion();
+  const qB = new THREE.Quaternion();
+
+  for (const bone of HUMANOID_BONES) {
+    const src = smplDirect.quats[bone];
+    const dst = new Array<number>(outCount * 4);
+    if (!src || src.length === 0) {
+      for (let j = 0; j < outCount; j++) {
+        dst[j * 4 + 3] = 1;
+      }
+      outQuats[bone] = dst;
+      continue;
+    }
+
+    for (let j = 0; j < outCount; j++) {
+      const s0 = segIndices[j];
+      const s1 = Math.min(m - 1, s0 + 1);
+      const idx0 = anchorIndices[s0] * 4;
+      const idx1 = anchorIndices[s1] * 4;
+      const a = alphas[j];
+
+      qA.set(src[idx0], src[idx0 + 1], src[idx0 + 2], src[idx0 + 3]).normalize();
+      if (s0 === s1 || a <= 1e-6) {
+        dst[j * 4 + 0] = qA.x;
+        dst[j * 4 + 1] = qA.y;
+        dst[j * 4 + 2] = qA.z;
+        dst[j * 4 + 3] = qA.w;
+      } else {
+        qB.set(src[idx1], src[idx1 + 1], src[idx1 + 2], src[idx1 + 3]).normalize();
+        if (qA.dot(qB) < 0) {
+          qB.set(-qB.x, -qB.y, -qB.z, -qB.w);
+        }
+        qA.slerp(qB, a);
+        dst[j * 4 + 0] = qA.x;
+        dst[j * 4 + 1] = qA.y;
+        dst[j * 4 + 2] = qA.z;
+        dst[j * 4 + 3] = qA.w;
+      }
+    }
+    outQuats[bone] = dst;
+  }
+
+  return {
+    hipsPositions: outHips,
+    quats: outQuats,
+  };
+}
+
+/**
  * 使用 PCHIP 样条在指定输出时间序列上插值重建 landmarks 与表情
  */
 function interpolateFramesWithPchip(
@@ -222,12 +322,10 @@ function interpolateFramesWithPchip(
     return targetTimes.map((t) => ({ ...anchorFrames[0], time: t }));
   }
 
-  // 收集所有出现过的骨骼键名
   const boneKeySet = new Set<string>();
   anchorFrames.forEach((f) => Object.keys(f.landmarks).forEach((k) => boneKeySet.add(k)));
   const boneKeys = Array.from(boneKeySet);
 
-  // 为每个目标时间找到所属锚点区间 [segIdx, segIdx + 1]
   const segIndices = new Int32Array(outCount);
   let cursor = 0;
   for (let j = 0; j < outCount; j++) {
@@ -238,7 +336,6 @@ function interpolateFramesWithPchip(
     segIndices[j] = cursor;
   }
 
-  // 预分配输出 landmarks
   const outLandmarks: Array<Record<string, [number, number, number]>> = Array.from(
     { length: outCount },
     () => ({})
@@ -287,7 +384,6 @@ function interpolateFramesWithPchip(
     }
   }
 
-  // 线性插值表情权重与辅助预览时间
   const hasExpressions = anchorFrames.some((f) => Boolean(f.expressions));
   const outFrames: LandmarkFrame[] = new Array(outCount);
 
@@ -329,7 +425,13 @@ function interpolateFramesWithPchip(
       landmarks: outLandmarks[j],
       ...(expressions ? { expressions } : {}),
       ...(previewTime !== undefined ? { previewTime } : {}),
-      ...(alpha < 0.5 ? (fA.previewBlendTarget ? { previewBlendTarget: fA.previewBlendTarget } : {}) : (fB.previewBlendTarget ? { previewBlendTarget: fB.previewBlendTarget } : {})),
+      ...(alpha < 0.5
+        ? fA.previewBlendTarget
+          ? { previewBlendTarget: fA.previewBlendTarget }
+          : {}
+        : fB.previewBlendTarget
+          ? { previewBlendTarget: fB.previewBlendTarget }
+          : {}),
     };
   }
 
@@ -449,35 +551,52 @@ export function applyMotionSmoothing(
     };
   }
 
-  // 1. 构建有效锚点帧（若开启丢帧修复且检测到丢帧，则剔除冻结帧）
   const rawTimes = rawFrames.map((f, idx) =>
     Number.isFinite(f.time) ? f.time : idx / rawFps
   );
 
+  const extData = rawData as LandmarkDataWithSmpl;
+  let workingSmplDirect =
+    extData.smplDirectRotations &&
+    extData.smplDirectRotations.hipsPositions.length === rawCount * 3
+      ? extData.smplDirectRotations
+      : undefined;
+
   let workingFrames = rawFrames;
   let workingTimes = rawTimes;
 
+  // 1. 丢帧修复：剔除冻结帧并重采样 landmarks 与 smplDirectRotations
   if (cfg.repairDroppedFrames && droppedSet.size > 0) {
     const anchors: LandmarkFrame[] = [];
     const anchorTimes: number[] = [];
+    const anchorIndices: number[] = [];
     for (let i = 0; i < rawCount; i++) {
       if (!droppedSet.has(i) || i === 0 || i === rawCount - 1) {
         anchors.push(rawFrames[i]);
         anchorTimes.push(rawTimes[i]);
+        anchorIndices.push(i);
       }
     }
     if (anchors.length >= 2) {
       workingFrames = interpolateFramesWithPchip(anchors, anchorTimes, rawTimes);
       workingTimes = rawTimes;
+      if (workingSmplDirect) {
+        workingSmplDirect = resampleSmplDirectRotations(
+          workingSmplDirect,
+          anchorIndices,
+          anchorTimes,
+          rawTimes
+        );
+      }
     }
   }
 
-  // 2. 在原帧率上应用高斯平滑滤波
+  // 2. 在原帧率上应用高斯平滑滤波（smplDirectRotations 的旋转平滑由 mathSolver 导出时按 smoothStrength 执行）
   if (cfg.smoothStrength > 0) {
     workingFrames = smoothLandmarkFramesGaussian(workingFrames, cfg.smoothStrength);
   }
 
-  // 3. 若需要提升帧率，使用 PCHIP 对完整时间跨度重采样补帧
+  // 3. 高帧率补帧重采样（同步重采样 landmarks 与 smplDirectRotations）
   if (cfg.fpsMode !== 'raw' && outputFps !== rawFps) {
     const totalDuration = Math.max(
       workingTimes[workingTimes.length - 1] - workingTimes[0],
@@ -488,6 +607,16 @@ export function applyMotionSmoothing(
     const targetTimes: number[] = new Array(outCount);
     for (let j = 0; j < outCount; j++) {
       targetTimes[j] = tStart + (j / (outCount - 1)) * totalDuration;
+    }
+
+    if (workingSmplDirect) {
+      const currentIndices = workingFrames.map((_, idx) => idx);
+      workingSmplDirect = resampleSmplDirectRotations(
+        workingSmplDirect,
+        currentIndices,
+        workingTimes,
+        targetTimes
+      );
     }
     workingFrames = interpolateFramesWithPchip(workingFrames, workingTimes, targetTimes);
   }
@@ -502,14 +631,17 @@ export function applyMotionSmoothing(
       ? normalizedFrames[normalizedFrames.length - 1].time
       : 0;
 
+  const outData: LandmarkDataWithSmpl = {
+    ...rawData,
+    fps: outputFps,
+    totalFrames: normalizedFrames.length,
+    duration: finalDuration,
+    frames: normalizedFrames,
+    ...(workingSmplDirect ? { smplDirectRotations: workingSmplDirect } : {}),
+  };
+
   return {
-    data: {
-      ...rawData,
-      fps: outputFps,
-      totalFrames: normalizedFrames.length,
-      duration: finalDuration,
-      frames: normalizedFrames,
-    },
+    data: outData,
     stats: {
       rawFps,
       rawFrameCount: rawCount,
@@ -562,7 +694,6 @@ export function smoothAnimationClip(
       }
     }
 
-    // 四元数轨道：保证同半球连续 + 高斯混合平滑 + SLERP 补帧
     if (track instanceof THREE.QuaternionKeyframeTrack && dim === 4) {
       for (let i = 1; i < srcCount; i++) {
         const i4 = i * 4;
@@ -627,7 +758,6 @@ export function smoothAnimationClip(
       }
       newTracks.push(new THREE.QuaternionKeyframeTrack(track.name, outTimes, outVals));
     } else {
-      // Vector / Number 轨道
       const smoothed = new Float32Array(sampled);
       if (cfg.smoothStrength > 0 && track instanceof THREE.VectorKeyframeTrack) {
         for (let i = 0; i < srcCount; i++) {

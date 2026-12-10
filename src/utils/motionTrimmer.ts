@@ -4,7 +4,9 @@ import {
     findBestLoopEndFrameInSolver,
     findLoopCandidatesInSolver,
 } from '../solvers/loopSolver';
+import { HUMANOID_BONES, HumanoidBoneName } from '../types/boneMapping';
 import { LandmarkData, LandmarkFrame } from '../types/types';
+import { LandmarkDataWithSmpl, SmplDirectRotationData } from './pointCloudBaker';
 
 export interface LoopCandidate {
   startFrame: number;
@@ -53,6 +55,43 @@ export function applyLoopSegmentToLandmarkData(
   );
 }
 
+function sliceSmplDirectRotations(
+  smplDirect: SmplDirectRotationData | undefined,
+  rawTotal: number,
+  safeStart: number,
+  safeEnd: number
+): SmplDirectRotationData | undefined {
+  if (!smplDirect || smplDirect.hipsPositions.length !== rawTotal * 3) {
+    return undefined;
+  }
+
+  const slicedHips = smplDirect.hipsPositions.slice(safeStart * 3, (safeEnd + 1) * 3);
+  const slicedQuats: Record<HumanoidBoneName, number[]> = {} as any;
+  const expectedCount = safeEnd - safeStart + 1;
+
+  for (const bone of HUMANOID_BONES) {
+    const src = smplDirect.quats[bone];
+    if (src && src.length === rawTotal * 4) {
+      slicedQuats[bone] = src.slice(safeStart * 4, (safeEnd + 1) * 4);
+    } else {
+      const identity = new Array<number>(expectedCount * 4);
+      for (let i = 0; i < expectedCount; i++) {
+        const i4 = i * 4;
+        identity[i4] = 0;
+        identity[i4 + 1] = 0;
+        identity[i4 + 2] = 0;
+        identity[i4 + 3] = 1;
+      }
+      slicedQuats[bone] = identity;
+    }
+  }
+
+  return {
+    hipsPositions: slicedHips,
+    quats: slicedQuats,
+  };
+}
+
 export function trimLandmarkData(
   landmarkData: LandmarkData,
   startFrameIndex: number,
@@ -74,6 +113,14 @@ export function trimLandmarkData(
   const totalFrames = normalizedFrames.length;
   const duration = totalFrames > 0 ? normalizedFrames[totalFrames - 1].time : 0;
 
+  const extData = landmarkData as LandmarkDataWithSmpl;
+  const slicedSmplDirect = sliceSmplDirectRotations(
+    extData.smplDirectRotations,
+    rawTotal,
+    safeStart,
+    safeEnd
+  );
+
   const existingLoopStart = landmarkData.loopStartFrame ?? 0;
   const keepLoopMetadata =
     !!landmarkData.loopMode &&
@@ -81,16 +128,18 @@ export function trimLandmarkData(
     safeStart <= existingLoopStart;
 
   if (keepLoopMetadata) {
-    return {
+    const out: LandmarkDataWithSmpl = {
       ...landmarkData,
       totalFrames,
       duration,
       frames: normalizedFrames,
       loopStartFrame: existingLoopStart - safeStart,
+      ...(slicedSmplDirect ? { smplDirectRotations: slicedSmplDirect } : { smplDirectRotations: undefined }),
     };
+    return out;
   }
 
-  return {
+  const out: LandmarkDataWithSmpl = {
     ...landmarkData,
     totalFrames,
     duration,
@@ -100,5 +149,7 @@ export function trimLandmarkData(
     loopBridgeFrames: 0,
     bridgeContinuation: undefined,
     bridgeLeadIn: undefined,
+    ...(slicedSmplDirect ? { smplDirectRotations: slicedSmplDirect } : { smplDirectRotations: undefined }),
   };
+  return out;
 }

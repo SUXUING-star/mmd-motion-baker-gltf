@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { BVHLoader } from 'three/examples/jsm/loaders/BVHLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { HUMANOID_BONES, HumanoidBoneName } from '../types/boneMapping';
 import { LandmarkData, LandmarkFrame } from '../types/types';
 import { BakerRenderCallback, loadPmxMeshOnly } from './baker';
 import { createHumanoidBoneHierarchy } from './motionExporter';
@@ -11,6 +12,15 @@ export interface PointCloudBakerResult {
   mesh: THREE.SkinnedMesh;
   animation?: THREE.AnimationClip;
 }
+
+export interface SmplDirectRotationData {
+  quats: Record<HumanoidBoneName, number[]>;
+  hipsPositions: number[];
+}
+
+export type LandmarkDataWithSmpl = LandmarkData & {
+  smplDirectRotations?: SmplDirectRotationData;
+};
 
 const STANDARD_BODY_BONES = [
   'hips',
@@ -78,6 +88,85 @@ const SMPLX_RIGHT_FINGERS = [
   'rightThumbMetacarpal', 'rightThumbProximal', 'rightThumbDistal',
 ];
 
+// 标准 SMPL-X 55 关节名称顺序
+const SMPLX_55_NAMES = [
+  'pelvis', 'left_hip', 'right_hip', 'spine1', 'left_knee', 'right_knee',
+  'spine2', 'left_ankle', 'right_ankle', 'spine3', 'left_foot', 'right_foot',
+  'neck', 'left_collar', 'right_collar', 'head', 'left_shoulder', 'right_shoulder',
+  'left_elbow', 'right_elbow', 'left_wrist', 'right_wrist',
+  'jaw', 'left_eye_smplhf', 'right_eye_smplhf',
+  'left_index1', 'left_index2', 'left_index3',
+  'left_middle1', 'left_middle2', 'left_middle3',
+  'left_pinky1', 'left_pinky2', 'left_pinky3',
+  'left_ring1', 'left_ring2', 'left_ring3',
+  'left_thumb1', 'left_thumb2', 'left_thumb3',
+  'right_index1', 'right_index2', 'right_index3',
+  'right_middle1', 'right_middle2', 'right_middle3',
+  'right_pinky1', 'right_pinky2', 'right_pinky3',
+  'right_ring1', 'right_ring2', 'right_ring3',
+  'right_thumb1', 'right_thumb2', 'right_thumb3',
+] as const;
+
+const SMPLX_52_NAMES = SMPLX_55_NAMES.filter(
+  (n) => n !== 'jaw' && n !== 'left_eye_smplhf' && n !== 'right_eye_smplhf'
+);
+
+// SMPL / SMPL-X 关节名 -> VRM Humanoid 52 骨骼精确映射
+const SMPL_JOINT_NAME_TO_HUMANOID: Record<string, HumanoidBoneName> = {
+  pelvis: 'hips',
+  left_hip: 'leftUpperLeg',
+  right_hip: 'rightUpperLeg',
+  spine1: 'spine',
+  left_knee: 'leftLowerLeg',
+  right_knee: 'rightLowerLeg',
+  spine2: 'chest',
+  left_ankle: 'leftFoot',
+  right_ankle: 'rightFoot',
+  spine3: 'upperChest',
+  left_foot: 'leftToes',
+  right_foot: 'rightToes',
+  neck: 'neck',
+  left_collar: 'leftShoulder',
+  right_collar: 'rightShoulder',
+  head: 'head',
+  left_shoulder: 'leftUpperArm',
+  right_shoulder: 'rightUpperArm',
+  left_elbow: 'leftLowerArm',
+  right_elbow: 'rightLowerArm',
+  left_wrist: 'leftHand',
+  right_wrist: 'rightHand',
+  left_index1: 'leftIndexProximal',
+  left_index2: 'leftIndexIntermediate',
+  left_index3: 'leftIndexDistal',
+  left_middle1: 'leftMiddleProximal',
+  left_middle2: 'leftMiddleIntermediate',
+  left_middle3: 'leftMiddleDistal',
+  left_pinky1: 'leftLittleProximal',
+  left_pinky2: 'leftLittleIntermediate',
+  left_pinky3: 'leftLittleDistal',
+  left_ring1: 'leftRingProximal',
+  left_ring2: 'leftRingIntermediate',
+  left_ring3: 'leftRingDistal',
+  left_thumb1: 'leftThumbMetacarpal',
+  left_thumb2: 'leftThumbProximal',
+  left_thumb3: 'leftThumbDistal',
+  right_index1: 'rightIndexProximal',
+  right_index2: 'rightIndexIntermediate',
+  right_index3: 'rightIndexDistal',
+  right_middle1: 'rightMiddleProximal',
+  right_middle2: 'rightMiddleIntermediate',
+  right_middle3: 'rightMiddleDistal',
+  right_pinky1: 'rightLittleProximal',
+  right_pinky2: 'rightLittleIntermediate',
+  right_pinky3: 'rightLittleDistal',
+  right_ring1: 'rightRingProximal',
+  right_ring2: 'rightRingIntermediate',
+  right_ring3: 'rightRingDistal',
+  right_thumb1: 'rightThumbMetacarpal',
+  right_thumb2: 'rightThumbProximal',
+  right_thumb3: 'rightThumbDistal',
+};
+
 const KIT_21_MAPPING: (string | null)[] = [
   'hips',
   'spine',
@@ -106,11 +195,25 @@ function roundVec3(x: number, y: number, z: number): [number, number, number] {
   return [Number(x.toFixed(4)), Number(y.toFixed(4)), Number(z.toFixed(4))];
 }
 
+function axisAngleToQuat(ax: number, ay: number, az: number): THREE.Quaternion {
+  const angle = Math.hypot(ax, ay, az);
+  if (angle < 1e-8) return new THREE.Quaternion(0, 0, 0, 1);
+  const half = angle * 0.5;
+  const s = Math.sin(half) / angle;
+  return new THREE.Quaternion(ax * s, ay * s, az * s, Math.cos(half)).normalize();
+}
+
 /**
- * 强力外部骨骼命名映射：解决 Unity/FBX/Biped/Mixamo/Rigify 的各种奇葩命名
+ * 强力外部骨骼命名映射：解决 Unity/FBX/Biped/Mixamo/Rigify/SMPL 的各种命名
  */
 export function mapExternalBoneName(rawName: string): string | null {
   if (!rawName) return null;
+
+  const lowerRaw = rawName.trim().toLowerCase();
+  if (lowerRaw in SMPL_JOINT_NAME_TO_HUMANOID) {
+    return SMPL_JOINT_NAME_TO_HUMANOID[lowerRaw];
+  }
+
   // 剥离命名空间和路径：例如 "Armature/root/mixamorig:LeftArm" -> "LeftArm"
   const clean = rawName
     .split('/')
@@ -133,13 +236,13 @@ export function mapExternalBoneName(rawName: string): string | null {
 
   const isLeft =
     clean.startsWith('left') ||
-    clean.startsWith('l') && (clean.length === 2 || /^[a-z]+$/.test(clean)) ||
+    (clean.startsWith('l') && (clean.length === 2 || /^[a-z]+$/.test(clean))) ||
     clean.endsWith('l') ||
     clean.includes('left');
 
   const isRight =
     clean.startsWith('right') ||
-    clean.startsWith('r') && (clean.length === 2 || /^[a-z]+$/.test(clean)) ||
+    (clean.startsWith('r') && (clean.length === 2 || /^[a-z]+$/.test(clean))) ||
     clean.endsWith('r') ||
     clean.includes('right');
 
@@ -161,7 +264,6 @@ export function mapExternalBoneName(rawName: string): string | null {
     if (['foot', 'ankle'].includes(s)) return `${side}Foot`;
     if (['toe', 'toes', 'toebase', 'ball'].includes(s)) return `${side}Toes`;
 
-    // 手指映射
     if (s.includes('thumb')) {
       if (s.includes('1') || s.includes('prox') || s.includes('meta')) return `${side}ThumbMetacarpal`;
       if (s.includes('2') || s.includes('inter')) return `${side}ThumbProximal`;
@@ -213,8 +315,13 @@ function buildCanonicalTPoseRest(scale: number): Record<string, [number, number,
  */
 function normalizePointCloudFrames(
   rawFrames: LandmarkFrame[],
-  rawRest?: Record<string, [number, number, number]>
-): { frames: LandmarkFrame[]; restLandmarks: Record<string, [number, number, number]> } {
+  rawRest?: Record<string, [number, number, number]>,
+  smplDirect?: SmplDirectRotationData
+): {
+  frames: LandmarkFrame[];
+  restLandmarks: Record<string, [number, number, number]>;
+  smplDirectRotations?: SmplDirectRotationData;
+} {
   if (rawFrames.length === 0) {
     throw new Error('动作帧数为 0，无法解算');
   }
@@ -263,10 +370,12 @@ function normalizePointCloudFrames(
   const probe = frames[0].landmarks;
   const pHips = probe.hips || probe.spine;
   const pHead = probe.head || probe.neck || probe.chest;
+  let wasZUp = false;
   if (pHips && pHead) {
     const dy = Math.abs(pHead[1] - pHips[1]);
     const dz = Math.abs(pHead[2] - pHips[2]);
     if (dz > dy * 1.3 && dz > 0.1) {
+      wasZUp = true;
       const rotZUp = (lm: Record<string, [number, number, number]>) => {
         const next: Record<string, [number, number, number]> = {};
         for (const [k, [x, y, z]] of Object.entries(lm)) {
@@ -279,13 +388,12 @@ function normalizePointCloudFrames(
     }
   }
 
-  // 2. 根位移归一化：消除 Unity/FBX 导出带有的全局场景绝对坐标偏移 (Offset Center)
+  // 2. 根位移归一化：消除全局场景绝对坐标偏移，将脚底基准对齐地面 Y=0
   const f0 = frames[0].landmarks;
   const refHips = f0.hips || f0.spine || [0, 0, 0];
   const offsetX = refHips[0];
   const offsetZ = refHips[2];
 
-  // 寻找脚底高度基准
   let minFootY = Infinity;
   for (let i = 0; i < Math.min(frames.length, 30); i++) {
     const flm = frames[i].landmarks;
@@ -306,6 +414,51 @@ function normalizePointCloudFrames(
 
   frames = frames.map((f) => ({ ...f, landmarks: centerLm(f.landmarks) }));
   if (rest) rest = centerLm(rest);
+
+  // 同步归一化 SMPL 直通的骨盆位移与坐标系（若原始为 Z-up，对 hips 旋转与位移同步转 Y-up）
+  let normalizedSmplDirect: SmplDirectRotationData | undefined;
+  if (smplDirect) {
+    const qZToY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+    const qTmp = new THREE.Quaternion();
+    const newHipsPos = [...smplDirect.hipsPositions];
+    const newQuats: Record<HumanoidBoneName, number[]> = {} as any;
+    HUMANOID_BONES.forEach((b) => {
+      newQuats[b] = [...(smplDirect.quats[b] || [])];
+    });
+
+    for (let i = 0; i < frames.length; i++) {
+      let hx = newHipsPos[i * 3 + 0] ?? 0;
+      let hy = newHipsPos[i * 3 + 1] ?? 0.92;
+      let hz = newHipsPos[i * 3 + 2] ?? 0;
+
+      if (wasZUp) {
+        const ny = hz;
+        const nz = -hy;
+        hy = ny;
+        hz = nz;
+        qTmp.set(
+          newQuats.hips[i * 4 + 0],
+          newQuats.hips[i * 4 + 1],
+          newQuats.hips[i * 4 + 2],
+          newQuats.hips[i * 4 + 3]
+        );
+        qTmp.premultiply(qZToY).normalize();
+        newQuats.hips[i * 4 + 0] = qTmp.x;
+        newQuats.hips[i * 4 + 1] = qTmp.y;
+        newQuats.hips[i * 4 + 2] = qTmp.z;
+        newQuats.hips[i * 4 + 3] = qTmp.w;
+      }
+
+      newHipsPos[i * 3 + 0] = hx - offsetX;
+      newHipsPos[i * 3 + 1] = hy - offsetY;
+      newHipsPos[i * 3 + 2] = hz - offsetZ;
+    }
+
+    normalizedSmplDirect = {
+      hipsPositions: newHipsPos,
+      quats: newQuats,
+    };
+  }
 
   // 3. 尺寸归一化到 MMD 骨骼比例 (~8.7)
   const c0 = frames[0].landmarks;
@@ -328,7 +481,7 @@ function normalizePointCloudFrames(
   }
 
   const finalRest = rest || buildCanonicalTPoseRest(10.0);
-  return { frames, restLandmarks: finalRest };
+  return { frames, restLandmarks: finalRest, smplDirectRotations: normalizedSmplDirect };
 }
 
 /* ============================================================================
@@ -347,7 +500,6 @@ async function parseFbxToFrames(buffer: ArrayBuffer): Promise<{
   if (fbx.animations && fbx.animations.length > 0) {
     clip = fbx.animations[0];
   } else {
-    // 递归寻找包含动画的子节点
     fbx.traverse((obj: any) => {
       if (!clip && obj.animations && obj.animations.length > 0) {
         clip = obj.animations[0];
@@ -367,7 +519,6 @@ async function parseFbxToFrames(buffer: ArrayBuffer): Promise<{
   });
 
   if (allBones.length === 0) {
-    // 降级：如果不是标准 THREE.Bone，提取所有普通层级节点
     fbx.traverse((obj: THREE.Object3D) => {
       if (obj.children.length > 0 || obj.name) {
         allBones.push(obj as any);
@@ -425,7 +576,7 @@ async function parseFbxToFrames(buffer: ArrayBuffer): Promise<{
 }
 
 /* ============================================================================
- * 2. NumPy .npy 解析器 + MotionGPT3 / HumanML3D
+ * 2. NumPy .npy 解析器 + MotionGPT3 / HumanML3D / SMPL-X 轴角序列
  * ============================================================================ */
 
 function float16ToFloat32(h: number): number {
@@ -456,7 +607,6 @@ function parseNpyBuffer(buffer: ArrayBuffer): { shape: number[]; data: Float32Ar
   const dataOffset = offset + headerLen;
 
   const descr = headerStr.match(/'descr'\s*:\s*'([^']+)'/)?.[1];
-  // const fortranOrder = headerStr.match(/'fortran_order'\s*:\s*(True|False)/)?.[1] === 'True';
   const shape = headerStr
     .match(/'shape'\s*:\s*\(([^)]*)\)/)?.[1]
     .split(',')
@@ -528,7 +678,83 @@ function recoverFromRic263(data: Float32Array, numFrames: number, jointsNum = 22
   return out;
 }
 
-function parseNpyToFrames(buffer: ArrayBuffer): { frames: LandmarkFrame[]; fps: number } {
+/**
+ * 解析 SMPL / SMPL-X 原始 .npy: [trans(3), poses_axis_angle(J*3)]
+ * 支持 J = 55 (dim=168), 52 (dim=159), 24 (dim=75), 22 (dim=69)
+ */
+function parseSmplAxisAngleNpy(
+  data: Float32Array,
+  numFrames: number,
+  featDim: number
+): { frames: LandmarkFrame[]; fps: number; smplDirectRotations: SmplDirectRotationData } {
+  const fps = 30;
+  const numJoints = (featDim - 3) / 3;
+  const jointNames = numJoints === 55 ? SMPLX_55_NAMES : SMPLX_52_NAMES.slice(0, numJoints);
+
+  const canonicalBones = createHumanoidBoneHierarchy();
+  const restPosMap: Record<HumanoidBoneName, THREE.Vector3> = {} as any;
+  HUMANOID_BONES.forEach((b) => {
+    restPosMap[b] = canonicalBones[b].position.clone();
+  });
+
+  const quats: Record<HumanoidBoneName, number[]> = {} as any;
+  HUMANOID_BONES.forEach((b) => (quats[b] = []));
+  const hipsPositions: number[] = [];
+  const frames: LandmarkFrame[] = [];
+  const wp = new THREE.Vector3();
+
+  for (let t = 0; t < numFrames; t++) {
+    const rowOff = t * featDim;
+    const tx = data[rowOff + 0];
+    const ty = data[rowOff + 1];
+    const tz = data[rowOff + 2];
+
+    hipsPositions.push(tx, ty, tz);
+
+    const frameQuats = new Map<HumanoidBoneName, THREE.Quaternion>();
+    for (let j = 0; j < numJoints; j++) {
+      const jName = jointNames[j];
+      const hName = jName ? SMPL_JOINT_NAME_TO_HUMANOID[jName] : undefined;
+      if (!hName) continue;
+      const pOff = rowOff + 3 + j * 3;
+      const q = axisAngleToQuat(data[pOff + 0], data[pOff + 1], data[pOff + 2]);
+      frameQuats.set(hName, q);
+    }
+
+    // 用标准 VRM/SMPL 层级执行前向运动学以得到 3D 关节预览位置
+    HUMANOID_BONES.forEach((b) => {
+      canonicalBones[b].position.copy(restPosMap[b]);
+      const q = frameQuats.get(b) || new THREE.Quaternion(0, 0, 0, 1);
+      canonicalBones[b].quaternion.copy(q);
+      quats[b].push(q.x, q.y, q.z, q.w);
+    });
+    canonicalBones.hips.position.set(tx, ty, tz);
+    canonicalBones.hips.updateMatrixWorld(true);
+
+    const lm: Record<string, [number, number, number]> = {};
+    STANDARD_BODY_BONES.forEach((bName) => {
+      canonicalBones[bName].getWorldPosition(wp);
+      lm[bName] = roundVec3(wp.x, wp.y, wp.z);
+    });
+
+    frames.push({
+      time: Number((t / fps).toFixed(3)),
+      landmarks: lm,
+    });
+  }
+
+  return {
+    frames,
+    fps,
+    smplDirectRotations: { quats, hipsPositions },
+  };
+}
+
+function parseNpyToFrames(buffer: ArrayBuffer): {
+  frames: LandmarkFrame[];
+  fps: number;
+  smplDirectRotations?: SmplDirectRotationData;
+} {
   const { shape, data } = parseNpyBuffer(buffer);
   const fps = 20;
 
@@ -537,6 +763,11 @@ function parseNpyToFrames(buffer: ArrayBuffer): { frames: LandmarkFrame[]; fps: 
   let jointsData: Float32Array;
 
   const s = shape.length >= 3 && shape[0] === 1 ? shape.slice(1) : shape;
+
+  // 兼容标准 SMPL / SMPL-X 轴角输出: (T, 168) [55关节], (T, 159) [52关节], (T, 75) [24关节], (T, 69) [22关节]
+  if (s.length === 2 && (s[1] === 168 || s[1] === 159 || s[1] === 75 || s[1] === 69)) {
+    return parseSmplAxisAngleNpy(data, s[0], s[1]);
+  }
 
   if (s.length === 2 && s[1] === 263) {
     numFrames = s[0];
@@ -551,7 +782,9 @@ function parseNpyToFrames(buffer: ArrayBuffer): { frames: LandmarkFrame[]; fps: 
     numJoints = s[1];
     jointsData = data;
   } else {
-    throw new Error(`暂不支持的 .npy 数组形状 [${shape.join(', ')}]，支持 (T, 22, 3) / (T, 263) / (T, 52, 3)`);
+    throw new Error(
+      `暂不支持的 .npy 数组形状 [${shape.join(', ')}]，支持 SMPL/SMPL-X (T, 159)/(T, 168)/(T, 69)/(T, 75) 及点云 (T, 22, 3)/(T, 263)/(T, 52, 3)`
+    );
   }
 
   const mapping = numJoints === 21 ? KIT_21_MAPPING : SMPL_22_MAPPING;
@@ -663,7 +896,7 @@ function parseBvhToFrames(text: string): {
 }
 
 /* ============================================================================
- * 4. 彻底解决 Unity .anim 偏移与骨骼匹配 (YAML 树状骨架重建)
+ * 4. Unity .anim 解析器 (YAML 树状骨架重建)
  * ============================================================================ */
 
 interface UnityKeyframe {
@@ -794,7 +1027,6 @@ function parseUnityAnimYaml(text: string): {
   const dt = 1 / fps;
   const totalFrames = Math.max(1, Math.floor(maxTime * fps) + 1);
 
-  // 分支 A: Unity Humanoid Muscle
   const isHumanoidMuscle = curves.some(
     (c) => c.kind === 'float' && (c.attribute.startsWith('RootT.') || c.attribute.includes('Front-Back'))
   );
@@ -820,7 +1052,6 @@ function parseUnityAnimYaml(text: string): {
       const t = f * dt;
       Object.entries(bones).forEach(([k, b]) => b.quaternion.copy(restQuats.get(k)!));
 
-      // 修正 Unity 坐标到 Three.js: X 取反
       const rx = evalAttr('RootT.x', t);
       const ry = evalAttr('RootT.y', t) || 0.95;
       const rz = evalAttr('RootT.z', t);
@@ -863,7 +1094,6 @@ function parseUnityAnimYaml(text: string): {
     return { frames, fps };
   }
 
-  // 分支 B: Unity Generic 层级骨骼路径动画
   const pathSet = new Set<string>();
   curves.forEach((c) => { if (c.path) pathSet.add(c.path); });
 
@@ -883,7 +1113,6 @@ function parseUnityAnimYaml(text: string): {
     const stdKey = mapExternalBoneName(segName);
     if (stdKey && stdKey in canonicalBones) {
       stdMap.set(path, stdKey);
-      // 赋予基础人体 T-Pose 局部相对位移，防止因缺少位置关键帧导致关节归零堆叠
       obj.position.copy((canonicalBones as any)[stdKey].position);
     }
 
@@ -917,7 +1146,6 @@ function parseUnityAnimYaml(text: string): {
       for (const c of pCurves) {
         if (c.kind === 'pos') {
           const [x, y, z] = sampleUnityCurve(c.keyframes, t, ['x', 'y', 'z']);
-          // Unity (左手系) -> Three.js (右手系): X 镜像取反
           node.position.set(-x, y, z);
         } else if (c.kind === 'rot') {
           const [x, y, z, w] = sampleUnityCurve(c.keyframes, t, ['x', 'y', 'z', 'w']);
@@ -942,15 +1170,118 @@ function parseUnityAnimYaml(text: string): {
 }
 
 /* ============================================================================
- * 5. JSON 点云格式支持
+ * 5. JSON 格式支持（兼容 SMPL/SMPL-X 结构化帧 JSON + 点云 JSON）
  * ============================================================================ */
 
 function parseJsonPointCloud(text: string): {
   frames: LandmarkFrame[];
   restLandmarks?: Record<string, [number, number, number]>;
   fps: number;
+  smplDirectRotations?: SmplDirectRotationData;
 } {
   const json = JSON.parse(text);
+
+  // 格式 A: 你脚本导出的标准 SMPL / SMPL-X 帧字典格式
+  // { skeleton: "SMPLX", fps: 30, frames: [{ frame, time, root_translation, joints: { pelvis: { world_pos, quat_xyzw, axis_angle } } }] }
+  if (
+    json &&
+    Array.isArray(json.frames) &&
+    json.frames.length > 0 &&
+    json.frames[0]?.joints &&
+    typeof json.frames[0].joints === 'object'
+  ) {
+    const fps = Number(json.fps) || 30;
+    const rawFrames = json.frames as Array<{
+      frame?: number;
+      time?: number;
+      root_translation?: number[];
+      joints: Record<
+        string,
+        {
+          world_pos?: number[];
+          quat_xyzw?: number[];
+          axis_angle?: number[];
+        }
+      >;
+    }>;
+
+    const quats: Record<HumanoidBoneName, number[]> = {} as any;
+    HUMANOID_BONES.forEach((b) => (quats[b] = []));
+    const hipsPositions: number[] = [];
+    let hasDirectQuats = false;
+
+    const frames: LandmarkFrame[] = rawFrames.map((fItem, fIdx) => {
+      const lm: Record<string, [number, number, number]> = {};
+      const frameQuatMap = new Map<HumanoidBoneName, THREE.Quaternion>();
+
+      for (const [rawJointName, jData] of Object.entries(fItem.joints)) {
+        if (!jData) continue;
+        const stdKey =
+          SMPL_JOINT_NAME_TO_HUMANOID[rawJointName] ||
+          SMPL_JOINT_NAME_TO_HUMANOID[rawJointName.toLowerCase()] ||
+          mapExternalBoneName(rawJointName);
+
+        if (!stdKey) continue;
+
+        if (Array.isArray(jData.world_pos) && jData.world_pos.length >= 3) {
+          lm[stdKey] = roundVec3(
+            Number(jData.world_pos[0]) || 0,
+            Number(jData.world_pos[1]) || 0,
+            Number(jData.world_pos[2]) || 0
+          );
+        }
+
+        if (HUMANOID_BONES.includes(stdKey as HumanoidBoneName)) {
+          const hKey = stdKey as HumanoidBoneName;
+          if (Array.isArray(jData.quat_xyzw) && jData.quat_xyzw.length >= 4) {
+            hasDirectQuats = true;
+            frameQuatMap.set(
+              hKey,
+              new THREE.Quaternion(
+                Number(jData.quat_xyzw[0]) || 0,
+                Number(jData.quat_xyzw[1]) || 0,
+                Number(jData.quat_xyzw[2]) || 0,
+                Number(jData.quat_xyzw[3]) ?? 1
+              ).normalize()
+            );
+          } else if (Array.isArray(jData.axis_angle) && jData.axis_angle.length >= 3) {
+            hasDirectQuats = true;
+            frameQuatMap.set(
+              hKey,
+              axisAngleToQuat(
+                Number(jData.axis_angle[0]) || 0,
+                Number(jData.axis_angle[1]) || 0,
+                Number(jData.axis_angle[2]) || 0
+              )
+            );
+          }
+        }
+      }
+
+      const rootPos =
+        (Array.isArray(fItem.root_translation) && fItem.root_translation.length >= 3
+          ? fItem.root_translation
+          : lm.hips) || [0, 0.92, 0];
+
+      hipsPositions.push(Number(rootPos[0]) || 0, Number(rootPos[1]) || 0, Number(rootPos[2]) || 0);
+
+      HUMANOID_BONES.forEach((b) => {
+        const q = frameQuatMap.get(b) || new THREE.Quaternion(0, 0, 0, 1);
+        quats[b].push(q.x, q.y, q.z, q.w);
+      });
+
+      const t = typeof fItem.time === 'number' ? fItem.time : Number((fIdx / fps).toFixed(4));
+      return { time: t, landmarks: lm };
+    });
+
+    return {
+      frames,
+      fps,
+      smplDirectRotations: hasDirectQuats ? { quats, hipsPositions } : undefined,
+    };
+  }
+
+  // 格式 B: 内部标准 { frames: [{ time, landmarks: {...} }] }
   if (json && Array.isArray(json.frames) && json.frames[0]?.landmarks) {
     return {
       frames: json.frames,
@@ -958,6 +1289,8 @@ function parseJsonPointCloud(text: string): {
       fps: Number(json.fps) || 30,
     };
   }
+
+  // 格式 C: 裸数组 [[ [x,y,z], ... ], ...] 或 { joints: [...] }
   const seq = Array.isArray(json) ? json : Array.isArray(json?.joints) ? json.joints : null;
   if (seq && Array.isArray(seq[0]) && Array.isArray(seq[0][0])) {
     const fps = Number(json?.fps) || 20;
@@ -972,7 +1305,8 @@ function parseJsonPointCloud(text: string): {
     });
     return { frames, fps };
   }
-  throw new Error('无法识别的 JSON 点云结构');
+
+  throw new Error('无法识别的 JSON 动作/点云结构');
 }
 
 /* ============================================================================
@@ -993,7 +1327,6 @@ export async function bakePointCloudMotion(
   onFrameRender?: BakerRenderCallback,
   extraFiles?: File[]
 ): Promise<PointCloudBakerResult> {
-  // 如果传入的是数组（例如误拖入多个点云文件），取第一个有效文件
   const targetFile = Array.isArray(motionInput) ? motionInput[0] : motionInput;
   if (!targetFile) {
     throw new Error('未提供有效的动作文件');
@@ -1005,6 +1338,7 @@ export async function bakePointCloudMotion(
     frames: LandmarkFrame[];
     restLandmarks?: Record<string, [number, number, number]>;
     fps: number;
+    smplDirectRotations?: SmplDirectRotationData;
   };
 
   if (filename.endsWith('.fbx')) {
@@ -1041,7 +1375,11 @@ export async function bakePointCloudMotion(
     throw new Error(`不支持的动作文件格式: ${filename}`);
   }
 
-  const { frames, restLandmarks } = normalizePointCloudFrames(parsed.frames, parsed.restLandmarks);
+  const { frames, restLandmarks, smplDirectRotations } = normalizePointCloudFrames(
+    parsed.frames,
+    parsed.restLandmarks,
+    parsed.smplDirectRotations
+  );
   const mesh = await loadPmxMeshOnly(pmxInput, extraFiles);
 
   if (onFrameRender) {
@@ -1056,15 +1394,18 @@ export async function bakePointCloudMotion(
   const totalFrames = frames.length;
   const duration = totalFrames > 0 ? frames[totalFrames - 1].time : 0;
 
+  const landmarkData: LandmarkDataWithSmpl = {
+    fps: parsed.fps,
+    totalFrames,
+    duration,
+    frames,
+    restLandmarks,
+    availableMorphs: [],
+    ...(smplDirectRotations ? { smplDirectRotations } : {}),
+  };
+
   return {
-    landmarkData: {
-      fps: parsed.fps,
-      totalFrames,
-      duration,
-      frames,
-      restLandmarks,
-      availableMorphs: [],
-    },
+    landmarkData,
     mesh,
     animation: undefined,
   };

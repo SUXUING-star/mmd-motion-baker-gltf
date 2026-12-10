@@ -8,6 +8,7 @@ import { ensureQuatContinuity, getV, hasBone } from '../solvers/mathUtils';
 import { solveSpine } from '../solvers/spineSolver';
 import { HUMANOID_BONES, HumanoidBoneName, StandardBone } from '../types/boneMapping';
 import { LandmarkData, LandmarkFrame } from '../types/types';
+import { LandmarkDataWithSmpl } from './pointCloudBaker';
 import {
     applyRootPostProcessToSolvedHumanoid,
     LandmarkDataWithPostProcess,
@@ -145,7 +146,7 @@ function applyQuaternionSlerpSmoothing(
 }
 
 export function solveAllHumanoidQuaternions(
-  data: LandmarkData | LandmarkDataWithPostProcess,
+  data: LandmarkData | LandmarkDataWithPostProcess | LandmarkDataWithSmpl,
   rootPostProcessOverride?: RootPostProcessConfig
 ) {
   const { frames } = data;
@@ -153,9 +154,52 @@ export function solveAllHumanoidQuaternions(
     return { times: [], hipsPositions: [], quatTracksData: {} as any };
   }
 
-  const extData = data as LandmarkDataWithPostProcess;
+  const extData = data as LandmarkDataWithPostProcess & LandmarkDataWithSmpl;
   const rootPostProcess = rootPostProcessOverride ?? extData.rootPostProcess;
   const smoothStrength = extData.smoothStrength ?? 0;
+
+  // 优先走 SMPL / SMPL-X 原生 52 根局部四元数直通通道（保留全部 30 根手指及手腕扭转，跳过方向 IK 反解）
+  const smplDirect = extData.smplDirectRotations;
+  if (
+    smplDirect &&
+    !data.loopMode &&
+    smplDirect.hipsPositions.length === frames.length * 3
+  ) {
+    const times: number[] = frames.map((f) => f.time);
+    const hipsPositions = [...smplDirect.hipsPositions];
+    const quatTracksData: Record<HumanoidBoneName, number[]> = {} as any;
+
+    HUMANOID_BONES.forEach((k) => {
+      const src = smplDirect.quats[k];
+      if (src && src.length === frames.length * 4) {
+        const contTrack: number[] = [];
+        let prevQ: THREE.Quaternion | undefined;
+        for (let i = 0; i < frames.length; i++) {
+          const i4 = i * 4;
+          const qRaw = new THREE.Quaternion(src[i4], src[i4 + 1], src[i4 + 2], src[i4 + 3]).normalize();
+          const qCont = ensureQuatContinuity(qRaw, prevQ);
+          prevQ = qCont.clone();
+          contTrack.push(qCont.x, qCont.y, qCont.z, qCont.w);
+        }
+        quatTracksData[k] = contTrack;
+      } else {
+        const identityTrack = new Array<number>(frames.length * 4);
+        for (let i = 0; i < frames.length; i++) {
+          const i4 = i * 4;
+          identityTrack[i4] = 0;
+          identityTrack[i4 + 1] = 0;
+          identityTrack[i4 + 2] = 0;
+          identityTrack[i4 + 3] = 1;
+        }
+        quatTracksData[k] = identityTrack;
+      }
+    });
+
+    applyQuaternionSlerpSmoothing(quatTracksData, smoothStrength);
+    applyRootPostProcessToSolvedHumanoid(hipsPositions, quatTracksData, rootPostProcess);
+
+    return { times, hipsPositions, quatTracksData };
+  }
 
   const f0 = frames[0].landmarks;
   const restLm = data.restLandmarks;
