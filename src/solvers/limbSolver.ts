@@ -3,53 +3,125 @@ import * as THREE from 'three';
 import { StandardBone, StandardBoneKey } from '../types/boneMapping';
 import { clamp, getV, hasBone, inv, makeOrthoBasis, mul } from './mathUtils';
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function projectPerp(v: THREE.Vector3, axisUnit: THREE.Vector3): THREE.Vector3 {
+  return v.clone().sub(axisUnit.clone().multiplyScalar(v.dot(axisUnit)));
+}
+
+function signedAngleAroundAxis(
+  vFrom: THREE.Vector3,
+  vTo: THREE.Vector3,
+  axisUnit: THREE.Vector3
+): number {
+  const cosA = clamp(vFrom.dot(vTo), -1, 1);
+  const sinA = new THREE.Vector3().crossVectors(vFrom, vTo).dot(axisUnit);
+  return Math.atan2(sinA, cosA);
+}
+
+/**
+ * 无极点万向锁的解剖学手臂解算：
+ * 1. 上臂：以胸腔 T-Pose 最短弧摆动为平滑基准 + 手肘弯曲面法线 (dUpper × dLower) 引导轴向扭转
+ * 2. 前臂：由手背法线 (handUp) 驱动旋前/旋后扭转，避免把轴向扭转强加给手腕
+ */
 function solveAnatomicalLimb(
   P1: THREE.Vector3,
   P2: THREE.Vector3,
   P3: THREE.Vector3,
-  type: 'leftArm' | 'rightArm',
-  upRef: THREE.Vector3
+  isLeft: boolean,
+  chestWorldQ: THREE.Quaternion,
+  handWorldQ?: THREE.Quaternion | null
 ) {
-  const dUpper = new THREE.Vector3().subVectors(P2, P1).normalize();
-  const dLower = new THREE.Vector3().subVectors(P3, P2).normalize();
+  const dUpper = new THREE.Vector3().subVectors(P2, P1);
+  if (dUpper.lengthSq() < 1e-6) dUpper.set(isLeft ? 1 : -1, 0, 0);
+  else dUpper.normalize();
 
-  if (type === 'leftArm') {
-    const axisX = dUpper.clone();
-    const axisY = new THREE.Vector3().subVectors(
-      upRef,
-      axisX.clone().multiplyScalar(upRef.dot(axisX))
-    ).normalize();
-    const axisZ = new THREE.Vector3().crossVectors(axisX, axisY).normalize();
-    const upperWorldQ = makeOrthoBasis(axisX, axisY, axisZ);
+  const dLower = new THREE.Vector3().subVectors(P3, P2);
+  if (dLower.lengthSq() < 1e-6) dLower.copy(dUpper);
+  else dLower.normalize();
 
-    const lowerX = dLower.clone();
-    const lowerY = new THREE.Vector3().subVectors(
-      upRef,
-      lowerX.clone().multiplyScalar(upRef.dot(lowerX))
-    ).normalize();
-    const lowerZ = new THREE.Vector3().crossVectors(lowerX, lowerY).normalize();
-    const lowerWorldQ = makeOrthoBasis(lowerX, lowerY, lowerZ);
+  const chestSide = new THREE.Vector3(1, 0, 0).applyQuaternion(chestWorldQ).normalize();
+  const chestUp = new THREE.Vector3(0, 1, 0).applyQuaternion(chestWorldQ).normalize();
+  const tPoseDir = isLeft ? chestSide : chestSide.clone().negate();
 
-    return { upperWorldQ, lowerWorldQ };
+  // 1) 无垂直极点的直臂基准上方向（仅在极少数完全反平行穿过胸腔时回退绕 chestUp 旋转）
+  let swingQ: THREE.Quaternion;
+  if (tPoseDir.dot(dUpper) < -0.999) {
+    swingQ = new THREE.Quaternion().setFromAxisAngle(chestUp, Math.PI);
   } else {
-    const axisX = dUpper.clone().negate();
-    const axisY = new THREE.Vector3().subVectors(
-      upRef,
-      axisX.clone().multiplyScalar(upRef.dot(axisX))
-    ).normalize();
-    const axisZ = new THREE.Vector3().crossVectors(axisX, axisY).normalize();
-    const upperWorldQ = makeOrthoBasis(axisX, axisY, axisZ);
-
-    const lowerX = dLower.clone().negate();
-    const lowerY = new THREE.Vector3().subVectors(
-      upRef,
-      lowerX.clone().multiplyScalar(upRef.dot(lowerX))
-    ).normalize();
-    const lowerZ = new THREE.Vector3().crossVectors(lowerX, lowerY).normalize();
-    const lowerWorldQ = makeOrthoBasis(lowerX, lowerY, lowerZ);
-
-    return { upperWorldQ, lowerWorldQ };
+    swingQ = new THREE.Quaternion().setFromUnitVectors(tPoseDir, dUpper);
   }
+
+  let straightY = projectPerp(chestUp.clone().applyQuaternion(swingQ), dUpper);
+  if (straightY.lengthSq() < 1e-6) {
+    const chestFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(chestWorldQ).normalize();
+    straightY = projectPerp(chestFwd, dUpper);
+  }
+  straightY.normalize();
+
+  // 伸直时轻度耦合手掌法线（30%），让直臂甩动时的肩臂滚动更自然
+  const handUpWorld = handWorldQ
+    ? new THREE.Vector3(0, 1, 0).applyQuaternion(handWorldQ).normalize()
+    : null;
+  if (handUpWorld) {
+    const handProjOnUpper = projectPerp(handUpWorld, dUpper);
+    if (handProjOnUpper.lengthSq() > 1e-4) {
+      handProjOnUpper.normalize();
+      if (handProjOnUpper.dot(straightY) > -0.25) {
+        const ang = signedAngleAroundAxis(straightY, handProjOnUpper, dUpper);
+        straightY.applyAxisAngle(dUpper, ang * 0.3).normalize();
+      }
+    }
+  }
+
+  // 2) 当手肘弯曲时，平滑过渡到真实肘关节屈伸平面法线：左臂 (dLower × dUpper)，右臂 (dUpper × dLower)
+  const bendCross = isLeft
+    ? new THREE.Vector3().crossVectors(dLower, dUpper)
+    : new THREE.Vector3().crossVectors(dUpper, dLower);
+  const bendLen = bendCross.length();
+  const bendWeight = smoothstep(0.05, 0.22, bendLen);
+
+  let upperY = straightY.clone();
+  if (bendWeight > 1e-4 && bendLen > 1e-4) {
+    const elbowY = bendCross.clone().divideScalar(bendLen);
+    const angToElbow = signedAngleAroundAxis(upperY, elbowY, dUpper);
+    upperY.applyAxisAngle(dUpper, angToElbow * bendWeight).normalize();
+  }
+
+  const upperX = isLeft ? dUpper.clone() : dUpper.clone().negate();
+  upperY = projectPerp(upperY, upperX).normalize();
+  const upperZ = new THREE.Vector3().crossVectors(upperX, upperY).normalize();
+  const upperWorldQ = makeOrthoBasis(upperX, upperY, upperZ);
+
+  // 3) 前臂：从上臂肘平面出发，沿前臂轴旋前/旋后追随手背法线（软限位 ±135°）
+  const lowerX = isLeft ? dLower.clone() : dLower.clone().negate();
+  let lowerY = projectPerp(upperY, lowerX);
+  if (lowerY.lengthSq() < 1e-5) {
+    lowerY = projectPerp(upperZ, lowerX);
+  }
+  if (lowerY.lengthSq() < 1e-5) {
+    lowerY = projectPerp(straightY, lowerX);
+  }
+  lowerY.normalize();
+
+  if (handUpWorld) {
+    const handProjOnLower = projectPerp(handUpWorld, lowerX);
+    if (handProjOnLower.lengthSq() > 1e-4) {
+      handProjOnLower.normalize();
+      const rawPronation = signedAngleAroundAxis(lowerY, handProjOnLower, lowerX);
+      const maxPronation = 2.35; // ~135°
+      const clampedPronation = maxPronation * Math.tanh((rawPronation * 0.9) / maxPronation);
+      lowerY.applyAxisAngle(lowerX, clampedPronation).normalize();
+    }
+  }
+
+  const lowerZ = new THREE.Vector3().crossVectors(lowerX, lowerY).normalize();
+  const lowerWorldQ = makeOrthoBasis(lowerX, lowerY, lowerZ);
+
+  return { upperWorldQ, lowerWorldQ };
 }
 
 function solveShoulderLocal(
@@ -79,8 +151,16 @@ function solveShoulderLocal(
   }
 
   const deltaQ = new THREE.Quaternion().setFromUnitVectors(restDirLocal, curDirLocal);
-  // 适度阻尼 (85%) 避免锁骨过冲
-  return new THREE.Quaternion(0, 0, 0, 1).slerp(deltaQ, 0.85).normalize();
+  if (deltaQ.w < 0) deltaQ.set(-deltaQ.x, -deltaQ.y, -deltaQ.z, -deltaQ.w);
+
+  // 锁骨阻尼 (65%) + 解剖软限位 (~25°)，防止大幅甩臂出现耸肩穿模
+  const angle = 2 * Math.acos(clamp(deltaQ.w, 0, 1));
+  if (angle < 1e-5) {
+    return new THREE.Quaternion(0, 0, 0, 1);
+  }
+  const maxClavicleAngle = 0.44;
+  const targetAngle = maxClavicleAngle * Math.tanh((angle * 0.65) / maxClavicleAngle);
+  return new THREE.Quaternion(0, 0, 0, 1).slerp(deltaQ, targetAngle / angle).normalize();
 }
 
 function computeFootBasis(
@@ -143,7 +223,7 @@ function solveLegAndFoot(
   let legSide = hipSideOrtho.clone();
   if (bendLen > 1e-4) {
     const bendSide = bendCross.clone().divideScalar(bendLen);
-    if (bendSide.dot(hipSideOrtho) >= -0.2) {
+    if (bendSide.dot(hipSideOrtho) >= -0.45) {
       legSide.lerp(bendSide, bendWeight).normalize();
     }
   }
@@ -192,7 +272,6 @@ function solveLegAndFoot(
   let footLocal = footWorldQ ? mul(inv(lowerWorldQ), footWorldQ) : new THREE.Quaternion(0, 0, 0, 1);
 
   // 修复 VMD IK 导致的反人体力学过度背屈（脚面被强行压平贴近小腿前侧）
-  // 仅对负向背屈（pitch < -18°）做平滑软限位至 -28°；正向跖屈（蹬伸/绷脚背）完全不限制
   const localFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(footLocal);
   const pitch = Math.atan2(-localFwd.y, localFwd.z);
   const dorsiStart = -0.31; // -18°
@@ -216,25 +295,23 @@ function solveLegAndFoot(
   };
 }
 
-function solveHandWorldQ(
+function tryComputeHandWorldQ(
   pWrist: THREE.Vector3,
   pIndex1: THREE.Vector3,
   pPinky1: THREE.Vector3,
   pMiddle1: THREE.Vector3,
-  isLeft: boolean,
-  fallbackArmQ: THREE.Quaternion
-): THREE.Quaternion {
+  isLeft: boolean
+): THREE.Quaternion | null {
   const dir = new THREE.Vector3().subVectors(pMiddle1, pWrist);
   if (dir.lengthSq() < 1e-4) {
-    return fallbackArmQ.clone();
+    return null;
   }
   const boneDir = dir.normalize();
-
   const axisX = isLeft ? boneDir.clone() : boneDir.clone().negate();
 
   const sideVecDiff = new THREE.Vector3().subVectors(pIndex1, pPinky1);
   if (sideVecDiff.lengthSq() < 1e-4) {
-    return fallbackArmQ.clone();
+    return null;
   }
   const sideVec = sideVecDiff.normalize();
 
@@ -243,11 +320,55 @@ function solveHandWorldQ(
     : new THREE.Vector3().crossVectors(boneDir, sideVec).normalize();
 
   if (axisY.lengthSq() < 1e-4 || isNaN(axisY.x)) {
-    return fallbackArmQ.clone();
+    return null;
   }
 
   const axisZ = new THREE.Vector3().crossVectors(axisX, axisY).normalize();
   return makeOrthoBasis(axisX, axisY, axisZ);
+}
+
+/**
+ * 手腕 Swing-Twist 解耦软限位：
+ * 抑制手腕轴向拧转（±20°）与极端折叠（~85°），防止高速甩手时出现僵尸断腕
+ */
+function clampHandLocal(q: THREE.Quaternion): THREE.Quaternion {
+  const nq = q.clone().normalize();
+  if (nq.w < 0) nq.set(-nq.x, -nq.y, -nq.z, -nq.w);
+
+  const twistLen = Math.hypot(nq.x, nq.w);
+  const qTwist =
+    twistLen > 1e-6
+      ? new THREE.Quaternion(nq.x / twistLen, 0, 0, nq.w / twistLen)
+      : new THREE.Quaternion(0, 0, 0, 1);
+
+  const qSwing = nq.clone().multiply(inv(qTwist)).normalize();
+
+  const rawTwist = 2 * Math.atan2(qTwist.x, qTwist.w);
+  const maxWristTwist = 0.35; // ±20°
+  const clampedTwist = maxWristTwist * Math.tanh(rawTwist / maxWristTwist);
+  const qTwistOut = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(1, 0, 0),
+    clampedTwist
+  );
+
+  const halfSwing = Math.acos(clamp(Math.abs(qSwing.w), 0, 1));
+  const rawSwing = 2 * halfSwing;
+  let qSwingOut = qSwing;
+  const softStart = 1.18; // ~67°
+  const softMax = 1.48;   // ~85°
+  if (rawSwing > softStart && halfSwing > 1e-5) {
+    const range = softMax - softStart;
+    const clampedSwing = softStart + range * Math.tanh((rawSwing - softStart) / range);
+    const scale = Math.sin(clampedSwing * 0.5) / Math.sin(halfSwing);
+    qSwingOut = new THREE.Quaternion(
+      qSwing.x * scale,
+      qSwing.y * scale,
+      qSwing.z * scale,
+      Math.cos(clampedSwing * 0.5)
+    ).normalize();
+  }
+
+  return qSwingOut.multiply(qTwistOut).normalize();
 }
 
 export function solveLimbs(
@@ -255,7 +376,7 @@ export function solveLimbs(
   spineWorldQ: THREE.Quaternion,
   hipsWorldQ: THREE.Quaternion,
   hipSideOrtho: THREE.Vector3,
-  chestUp: THREE.Vector3,
+  _chestUp: THREE.Vector3,
   restLm?: Record<string, [number, number, number]>
 ) {
   const pUpperChest = getV(lm, StandardBone.Chest, getV(lm, StandardBone.Spine));
@@ -270,15 +391,36 @@ export function solveLimbs(
   const pRElbow = getV(lm, StandardBone.RightLowerArm);
   const pRWrist = getV(lm, StandardBone.RightHand);
 
-  // 激活锁骨
+  // 先求解手掌世界朝向，以便前臂自动承担旋前/旋后扭转
+  const pLIndex1 = getV(lm, StandardBone.LeftIndex1, pLWrist);
+  const pLPinky1 = getV(lm, StandardBone.LeftLittle1, pLWrist);
+  const pLMiddle1 = hasBone(lm, StandardBone.LeftMiddle1)
+    ? getV(lm, StandardBone.LeftMiddle1)
+    : new THREE.Vector3().addVectors(pLIndex1, pLPinky1).multiplyScalar(0.5);
+  const leftHandRaw = tryComputeHandWorldQ(pLWrist, pLIndex1, pLPinky1, pLMiddle1, true);
+
+  const pRIndex1 = getV(lm, StandardBone.RightIndex1, pRWrist);
+  const pRPinky1 = getV(lm, StandardBone.RightLittle1, pRWrist);
+  const pRMiddle1 = hasBone(lm, StandardBone.RightMiddle1)
+    ? getV(lm, StandardBone.RightMiddle1)
+    : new THREE.Vector3().addVectors(pRIndex1, pRPinky1).multiplyScalar(0.5);
+  const rightHandRaw = tryComputeHandWorldQ(pRWrist, pRIndex1, pRPinky1, pRMiddle1, false);
+
+  // 激活锁骨（带解剖限位）
   const leftShoulderLocal = solveShoulderLocal(pLShoulder, pLArm, spineWorldQ, true, restLm);
   const rightShoulderLocal = solveShoulderLocal(pRShoulder, pRArm, spineWorldQ, false, restLm);
 
   const leftShoulderWorldQ = spineWorldQ.clone().multiply(leftShoulderLocal).normalize();
   const rightShoulderWorldQ = spineWorldQ.clone().multiply(rightShoulderLocal).normalize();
 
-  const leftArm = solveAnatomicalLimb(pLArm, pLElbow, pLWrist, 'leftArm', chestUp);
-  const rightArm = solveAnatomicalLimb(pRArm, pRElbow, pRWrist, 'rightArm', chestUp);
+  const leftArm = solveAnatomicalLimb(pLArm, pLElbow, pLWrist, true, spineWorldQ, leftHandRaw);
+  const rightArm = solveAnatomicalLimb(pRArm, pRElbow, pRWrist, false, spineWorldQ, rightHandRaw);
+
+  const leftHandWorldQ = leftHandRaw || leftArm.lowerWorldQ.clone();
+  const rightHandWorldQ = rightHandRaw || rightArm.lowerWorldQ.clone();
+
+  const leftHandLocal = clampHandLocal(mul(inv(leftArm.lowerWorldQ), leftHandWorldQ));
+  const rightHandLocal = clampHandLocal(mul(inv(rightArm.lowerWorldQ), rightHandWorldQ));
 
   const leftLeg = solveLegAndFoot(
     lm,
@@ -299,16 +441,6 @@ export function solveLimbs(
     restLm
   );
 
-  const pLIndex1 = getV(lm, StandardBone.LeftIndex1, pLWrist);
-  const pLPinky1 = getV(lm, StandardBone.LeftLittle1, pLWrist);
-  const pLMiddle1 = getV(lm, StandardBone.LeftMiddle1, pLWrist);
-  const leftHandWorldQ = solveHandWorldQ(pLWrist, pLIndex1, pLPinky1, pLMiddle1, true, leftArm.lowerWorldQ);
-
-  const pRIndex1 = getV(lm, StandardBone.RightIndex1, pRWrist);
-  const pRPinky1 = getV(lm, StandardBone.RightLittle1, pRWrist);
-  const pRMiddle1 = getV(lm, StandardBone.RightMiddle1, pRWrist);
-  const rightHandWorldQ = solveHandWorldQ(pRWrist, pRIndex1, pRPinky1, pRMiddle1, false, rightArm.lowerWorldQ);
-
   const hInv = inv(hipsWorldQ);
 
   return {
@@ -318,12 +450,12 @@ export function solveLimbs(
       leftShoulder: leftShoulderLocal,
       leftUpperArm: mul(inv(leftShoulderWorldQ), leftArm.upperWorldQ),
       leftLowerArm: mul(inv(leftArm.upperWorldQ), leftArm.lowerWorldQ),
-      leftHand: mul(inv(leftArm.lowerWorldQ), leftHandWorldQ),
+      leftHand: leftHandLocal,
 
       rightShoulder: rightShoulderLocal,
       rightUpperArm: mul(inv(rightShoulderWorldQ), rightArm.upperWorldQ),
       rightLowerArm: mul(inv(rightArm.upperWorldQ), rightArm.lowerWorldQ),
-      rightHand: mul(inv(rightArm.lowerWorldQ), rightHandWorldQ),
+      rightHand: rightHandLocal,
 
       leftUpperLeg: mul(hInv, leftLeg.upperWorldQ),
       leftLowerLeg: mul(inv(leftLeg.upperWorldQ), leftLeg.lowerWorldQ),

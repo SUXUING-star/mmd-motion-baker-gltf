@@ -20,7 +20,7 @@ function solveSingleFramePose(
   ankleBaseY: number,
   restLm?: Record<string, [number, number, number]>
 ): { hipsPos: THREE.Vector3; localMap: Record<HumanoidBoneName, THREE.Quaternion> } {
-  const hips = solveHips(lm, scaleFactor, ankleBaseY);
+  const hips = solveHips(lm, scaleFactor, ankleBaseY, restLm);
   const spine = solveSpine(lm, hips.hipsWorldQ, hips.hipForward, restLm);
   const limbs = solveLimbs(
     lm,
