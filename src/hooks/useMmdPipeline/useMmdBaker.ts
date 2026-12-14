@@ -8,12 +8,12 @@ import { bakePure3DLandmarks, BakerResult, loadPmxMeshOnly } from '../../utils/b
 import { bakeCameraVmd } from '../../utils/cameraBaker';
 import { bakePointCloudMotion, isVmdFilename } from '../../utils/pointCloudBaker';
 import {
-  analyzeVmdExpressions,
-  VmdExpressionTrackSummary,
+    analyzeVmdExpressions,
+    VmdExpressionTrackSummary,
 } from '../../utils/vmdExpressionAnalyzer';
 
 export type StatusType = 'ready' | 'analyzing' | 'ready_to_export' | 'exporting' | 'error';
-export type BakeTargetType = 'motion' | 'camera';
+export type BakeTargetType = 'motion' | 'camera' | 'cleaner';
 
 export interface PreviewMeshRefState {
   mesh: THREE.SkinnedMesh | null;
@@ -184,7 +184,7 @@ export function useMmdBaker({
       clearBakeData();
       threeBridge.clearCurrentMesh();
 
-      if (nextType === 'motion') {
+      if (nextType === 'motion' || nextType === 'cleaner') {
         threeBridge.setMmdCamera();
       } else {
         threeBridge.setViewMode?.('camera');
@@ -242,6 +242,7 @@ export function useMmdBaker({
   );
 
   const startBake = useCallback(async () => {
+    if (bakeTargetType === 'cleaner') return;
     if (bakeTargetType === 'motion') {
       await runBakeMotion(
         files.activePmxTarget,
@@ -258,6 +259,7 @@ export function useMmdBaker({
   }, [bakeTargetType, runBakeMotion, runBakeCamera, files.activePmxTarget, files.activeVmdTarget, files.vmdFile, files.customExtraFiles, t]);
 
   const loadDefaultDemo = useCallback(async () => {
+    if (bakeTargetType === 'cleaner') return;
     files.resetAllToDefault();
     if (bakeTargetType === 'motion') {
       await runBakeMotion(defaultPmxPath, defaultVmdPath, []);

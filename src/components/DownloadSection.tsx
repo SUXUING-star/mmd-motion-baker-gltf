@@ -1,8 +1,9 @@
 // src/components/DownloadSection.tsx
-import React from 'react';
+import React, { useState } from 'react';
 import { MmdPipeline } from '../hooks/useMmdPipeline';
 import { VrmaMetadataState } from '../hooks/useVrmaMetadata';
 import { I18nTexts } from '../i18n';
+import type { VmdExportOptions, VmdLegMode } from '../utils/vmdEncoder';
 
 interface DownloadSectionProps {
   t: I18nTexts;
@@ -23,8 +24,25 @@ export const DownloadSection: React.FC<DownloadSectionProps> = ({ t, pipeline, m
     loadDefaultDemo,
     downloadVrma,
     downloadGlb,
+    downloadVmd,
     downloadBoth,
   } = pipeline;
+
+  const [vmdAPose, setVmdAPose] = useState<'auto' | '38' | '30' | '0'>('auto');
+  const [vmdLegMode, setVmdLegMode] = useState<VmdLegMode>('fk_ik');
+  const [vmdIncludeMorphs, setVmdIncludeMorphs] = useState(true);
+  const [vmdOptimizeKeys, setVmdOptimizeKeys] = useState(true);
+
+  if (bakeTargetType === 'cleaner') {
+    return null;
+  }
+
+  const getVmdOptions = (): VmdExportOptions => ({
+    aPoseAngleDeg: vmdAPose === 'auto' ? 'auto' : Number(vmdAPose),
+    legMode: vmdLegMode,
+    includeExpressions: vmdIncludeMorphs,
+    optimizeKeyframes: vmdOptimizeKeys,
+  });
 
   const { maxFrames, startFrame, endFrame, fps } = timeline;
   const isBaked = statusType === 'ready_to_export' || maxFrames > 0;
@@ -164,9 +182,34 @@ export const DownloadSection: React.FC<DownloadSectionProps> = ({ t, pipeline, m
               </button>
             </div>
 
+            {/* 回编标准 VMD 按钮 */}
             <button
               type="button"
-              onClick={() => downloadBoth(meta.getVrmaMetaOptions())}
+              onClick={() => downloadVmd(getVmdOptions())}
+              disabled={isBusy}
+              style={{
+                width: '100%',
+                padding: '8px 10px',
+                background: '#f0fdfa',
+                color: '#0f766e',
+                border: '1px solid #0f766e',
+                borderRadius: 2,
+                fontWeight: 600,
+                fontSize: 12,
+                cursor: isBusy ? 'not-allowed' : 'pointer',
+                opacity: isBusy ? 0.6 : 1,
+              }}
+            >
+              {exportingType === 'vmd'
+                ? t.exportingVmd
+                : bakeTargetType === 'camera'
+                ? t.downloadCameraVmd
+                : t.downloadVmd}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => downloadBoth(meta.getVrmaMetaOptions(), getVmdOptions())}
               disabled={isBusy}
               style={{
                 width: '100%',
@@ -183,6 +226,90 @@ export const DownloadSection: React.FC<DownloadSectionProps> = ({ t, pipeline, m
             >
               {t.downloadBoth}
             </button>
+
+            {/* VMD 回编参数配置（仅角色动作模式） */}
+            {bakeTargetType === 'motion' && (
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: '8px 10px',
+                  border: '1px solid #e5e7eb',
+                  borderRadius: 4,
+                  background: '#f9fafb',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  fontSize: 11,
+                  color: '#374151',
+                }}
+              >
+                <div style={{ fontWeight: 600, color: '#0f766e' }}>
+                  {t.vmdExportOptionsTitle}
+                </div>
+
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span>{t.vmdAPoseLabel}</span>
+                  <select
+                    value={vmdAPose}
+                    onChange={(e) => setVmdAPose(e.target.value as 'auto' | '38' | '30' | '0')}
+                    disabled={isBusy}
+                    style={{
+                      fontSize: 11,
+                      padding: '2px 4px',
+                      border: '1px solid #d1d5db',
+                      borderRadius: 3,
+                      background: '#ffffff',
+                      color: '#111827',
+                    }}
+                  >
+                    <option value="auto">{t.vmdAPoseAuto}</option>
+                    <option value="38">{t.vmdAPose38}</option>
+                    <option value="30">{t.vmdAPose30}</option>
+                    <option value="0">{t.vmdAPose0}</option>
+                  </select>
+                </label>
+
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span>{t.vmdLegModeLabel}</span>
+                  <select
+                    value={vmdLegMode}
+                    onChange={(e) => setVmdLegMode(e.target.value as VmdLegMode)}
+                    disabled={isBusy}
+                    style={{
+                      fontSize: 11,
+                      padding: '2px 4px',
+                      border: '1px solid #d1d5db',
+                      borderRadius: 3,
+                      background: '#ffffff',
+                      color: '#111827',
+                    }}
+                  >
+                    <option value="fk_ik">{t.vmdLegFkIk}</option>
+                    <option value="fk_only">{t.vmdLegFkOnly}</option>
+                  </select>
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={vmdIncludeMorphs}
+                    onChange={(e) => setVmdIncludeMorphs(e.target.checked)}
+                    disabled={isBusy}
+                  />
+                  <span>{t.vmdIncludeMorphs}</span>
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={vmdOptimizeKeys}
+                    onChange={(e) => setVmdOptimizeKeys(e.target.checked)}
+                    disabled={isBusy}
+                  />
+                  <span>{t.vmdOptimizeKeys}</span>
+                </label>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -5,16 +5,17 @@ import { CameraAnimationData } from '../../solvers/cameraSolver';
 import { LandmarkData } from '../../types/types';
 import { exportCameraGLB, exportCameraVRMA } from '../../utils/cameraExporter';
 import {
-  ExpressionTrack,
-  mergeExpressionTracksIntoLandmarkData,
+    ExpressionTrack,
+    mergeExpressionTracksIntoLandmarkData,
 } from '../../utils/expressionTrackEvaluator';
 import { exportFull52HumanoidGLB, exportFull52VRMA, VrmaMetaOptions } from '../../utils/motionExporter';
 import {
-  applyLoopSegmentToLandmarkData,
-  LoopRegionConfig,
-  trimLandmarkData,
+    applyLoopSegmentToLandmarkData,
+    LoopRegionConfig,
+    trimLandmarkData,
 } from '../../utils/motionTrimmer';
 import { LandmarkDataWithPostProcess, RootPostProcessConfig } from '../../utils/rootPostProcess';
+import { exportCameraToVMD, exportMotionToVMD, VmdExportOptions } from '../../utils/vmdEncoder';
 import { BakeTargetType } from './useMmdBaker';
 
 function triggerBrowserDownload(blob: Blob, filename: string) {
@@ -60,7 +61,7 @@ export function useMotionExporter({
   const [exportingType, setExportingType] = useState<string | null>(null);
 
   const runMotionExport = useCallback(
-    async (format: 'vrma' | 'glb', buildBlob: (trimmed: LandmarkData) => Promise<Blob>) => {
+    async (format: 'vrma' | 'glb' | 'vmd', buildBlob: (trimmed: LandmarkData) => Promise<Blob>) => {
       const activeData = getActiveLandmarkData();
       if (!activeData) return;
 
@@ -105,6 +106,7 @@ export function useMotionExporter({
       getActiveLandmarkData,
       expressionTracks,
       rootPostProcess,
+      smoothStrength,
       loopRegion,
       isLoopBaked,
       startFrame,
@@ -153,6 +155,24 @@ export function useMotionExporter({
     }
   }, [cameraDataRef, startFrame, endFrame, getBaseFilename, t]);
 
+  const downloadCameraVmd = useCallback(async () => {
+    const cameraData = cameraDataRef.current;
+    if (!cameraData) return;
+
+    try {
+      setExportingType('vmd');
+      const blob = await exportCameraToVMD(cameraData, startFrame, endFrame);
+      triggerBrowserDownload(blob, `${getBaseFilename()}_camera_[${startFrame}-${endFrame}].vmd`);
+    } catch (err) {
+      const errMsg = t
+        ? t.exportCameraFail('VMD', String(err))
+        : `导出相机 VMD 失败: ${err}`;
+      alert(errMsg);
+    } finally {
+      setExportingType(null);
+    }
+  }, [cameraDataRef, startFrame, endFrame, getBaseFilename, t]);
+
   const downloadVrma = useCallback(
     async (metaOptions?: VrmaMetaOptions) => {
       if (bakeTargetType === 'camera') {
@@ -179,20 +199,39 @@ export function useMotionExporter({
     await runMotionExport('glb', (trimmed) => exportFull52HumanoidGLB(trimmed));
   }, [bakeTargetType, downloadCameraGlb, runMotionExport]);
 
+  const downloadVmd = useCallback(
+    async (vmdOptions?: VmdExportOptions) => {
+      if (bakeTargetType === 'camera') {
+        await downloadCameraVmd();
+        return;
+      }
+      await runMotionExport('vmd', (trimmed) =>
+        exportMotionToVMD(trimmed, {
+          modelName: vmdOptions?.modelName || getBaseFilename(),
+          ...vmdOptions,
+        })
+      );
+    },
+    [bakeTargetType, downloadCameraVmd, runMotionExport, getBaseFilename]
+  );
+
   const downloadBoth = useCallback(
-    async (metaOptions?: VrmaMetaOptions) => {
+    async (metaOptions?: VrmaMetaOptions, vmdOptions?: VmdExportOptions) => {
       await downloadVrma(metaOptions);
       await downloadGlb();
+      await downloadVmd(vmdOptions);
     },
-    [downloadVrma, downloadGlb]
+    [downloadVrma, downloadGlb, downloadVmd]
   );
 
   return {
     exportingType,
     downloadVrma,
     downloadGlb,
+    downloadVmd,
     downloadCameraVrma,
     downloadCameraGlb,
+    downloadCameraVmd,
     downloadBoth,
   };
 }

@@ -6,6 +6,7 @@ import { ModelMorphInfo } from '../../types/types';
 import { ExpressionTrack } from '../../utils/expressionTrackEvaluator';
 import { VrmaMetaOptions } from '../../utils/motionExporter';
 import { smoothAnimationClip } from '../../utils/motionSmoother';
+import { VmdExportOptions } from '../../utils/vmdEncoder';
 import { analyzeVmdExpressions, VmdExpressionTrackSummary } from '../../utils/vmdExpressionAnalyzer';
 import { LoopController, useLoopController } from './useLoopController';
 import {
@@ -63,9 +64,12 @@ export interface MmdPipeline {
   loadDefaultDemo: () => Promise<void>;
   downloadVrma: (metaOptions?: VrmaMetaOptions) => Promise<void>;
   downloadGlb: () => Promise<void>;
+  downloadVmd: (vmdOptions?: VmdExportOptions) => Promise<void>;
   downloadCameraVrma: (metaOptions?: VrmaMetaOptions) => Promise<void>;
   downloadCameraGlb: () => Promise<void>;
-  downloadBoth: (metaOptions?: VrmaMetaOptions) => Promise<void>;
+  downloadCameraVmd: () => Promise<void>;
+  downloadBoth: (metaOptions?: VrmaMetaOptions, vmdOptions?: VmdExportOptions) => Promise<void>;
+  sendCleanedFileToBaker: (file: File) => Promise<void>;
   vmdExpressionTracks: VmdExpressionTrackSummary[];
   getFrameVmdExpressions: (frame: number) => Record<string, number>;
 }
@@ -201,6 +205,14 @@ export function useMmdPipeline(
     t,
   });
 
+  const sendCleanedFileToBaker = useCallback(
+    async (file: File) => {
+      baker.setBakeTargetType('motion');
+      await files.selectMotionFiles([file], 'motion', 'replace');
+    },
+    [baker, files]
+  );
+
   return {
     bakeTargetType: baker.bakeTargetType,
     setBakeTargetType: baker.setBakeTargetType,
@@ -235,8 +247,11 @@ export function useMmdPipeline(
     exportingType: exporter.exportingType,
     downloadVrma: exporter.downloadVrma,
     downloadGlb: exporter.downloadGlb,
+    downloadVmd: exporter.downloadVmd,
     downloadCameraVrma: exporter.downloadCameraVrma,
     downloadCameraGlb: exporter.downloadCameraGlb,
+    downloadCameraVmd: exporter.downloadCameraVmd,
     downloadBoth: exporter.downloadBoth,
+    sendCleanedFileToBaker,
   };
 }

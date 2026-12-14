@@ -1,6 +1,7 @@
 // src/App.tsx
 import { useMemo, useRef, useState } from 'react';
 import './App.css';
+import { AssetCleanerPanel } from './components/AssetCleanerPanel';
 import { ClipSection } from './components/ClipSection';
 import { DownloadSection } from './components/DownloadSection';
 import { DropZoneSection } from './components/DropZoneSection';
@@ -72,7 +73,10 @@ export default function App() {
           </div>
 
           <div className="mmd-col-center">
-            <div className="mmd-slot-canvas">
+            <div
+              className="mmd-slot-canvas"
+              style={{ display: pipeline.bakeTargetType === 'cleaner' ? 'none' : undefined }}
+            >
               <ThreeCanvas
                 t={t}
                 containerRef={canvasContainerRef}
@@ -82,9 +86,16 @@ export default function App() {
               />
             </div>
 
-            <div className="mmd-slot-clip">
+            <div
+              className="mmd-slot-clip"
+              style={{ display: pipeline.bakeTargetType === 'cleaner' ? 'none' : undefined }}
+            >
               <ClipSection t={t} pipeline={pipeline} exprState={exprState} />
             </div>
+
+            {pipeline.bakeTargetType === 'cleaner' && (
+              <AssetCleanerPanel t={t} pipeline={pipeline} meta={meta} />
+            )}
           </div>
 
           <div className="mmd-col-right">

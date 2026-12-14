@@ -9,7 +9,7 @@ interface DropZoneSectionProps {
   pipeline: MmdPipeline;
 }
 
-const SUPPORTED_MOTION_EXTS = ['.vmd', '.fbx', '.npy', '.bvh', '.anim', '.json'];
+const SUPPORTED_MOTION_EXTS = ['.vmd', '.glb', '.gltf', '.vrma', '.fbx', '.npy', '.bvh', '.anim', '.json'];
 
 const isSupportedMotionFile = (name: string) =>
   SUPPORTED_MOTION_EXTS.some((ext) => name.toLowerCase().endsWith(ext));
@@ -155,7 +155,8 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
       alert(mode === 'auto' ? t.vmdAlert : t.vmdNotFoundAlert);
       return;
     }
-    await selectMotionFiles(matched, bakeTargetType, mode);
+    const targetMode: 'motion' | 'camera' = bakeTargetType === 'camera' ? 'camera' : 'motion';
+    await selectMotionFiles(matched, targetMode, mode);
   };
 
   const handleVmdFileChange = async (
@@ -195,7 +196,8 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
         : isSupportedMotionFile(f.name)
     );
     if (matched.length > 0) {
-      await selectMotionFiles(matched, bakeTargetType, 'auto');
+      const targetMode: 'motion' | 'camera' = bakeTargetType === 'camera' ? 'camera' : 'motion';
+      await selectMotionFiles(matched, targetMode, 'auto');
     } else {
       alert(t.vmdNotFoundAlert);
     }
@@ -213,8 +215,8 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* 烘焙类型切换：角色动作 vs 镜头动画 */}
-      <div style={{ display: 'flex', borderBottom: '1px solid #e5e7eb', paddingBottom: 6, gap: 12 }}>
+      {/* 模式切换：角色动作 / 镜头动画 / VMD-GLB 清洗 */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', borderBottom: '1px solid #e5e7eb', paddingBottom: 6, gap: 8 }}>
         <button
           type="button"
           onClick={() => setBakeTargetType('motion')}
@@ -223,7 +225,7 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
             background: 'none',
             border: 'none',
             padding: '4px 2px',
-            fontSize: 13,
+            fontSize: 12,
             fontWeight: bakeTargetType === 'motion' ? 600 : 400,
             color: bakeTargetType === 'motion' ? '#1677ff' : '#6b7280',
             borderBottom: bakeTargetType === 'motion' ? '2px solid #1677ff' : '2px solid transparent',
@@ -241,7 +243,7 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
             background: 'none',
             border: 'none',
             padding: '4px 2px',
-            fontSize: 13,
+            fontSize: 12,
             fontWeight: bakeTargetType === 'camera' ? 600 : 400,
             color: bakeTargetType === 'camera' ? '#1677ff' : '#6b7280',
             borderBottom: bakeTargetType === 'camera' ? '2px solid #1677ff' : '2px solid transparent',
@@ -251,13 +253,54 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
         >
           {t.bakeModeCamera}
         </button>
+        <button
+          type="button"
+          onClick={() => setBakeTargetType('cleaner')}
+          disabled={processing}
+          style={{
+            background: 'none',
+            border: 'none',
+            padding: '4px 2px',
+            fontSize: 12,
+            fontWeight: bakeTargetType === 'cleaner' ? 600 : 400,
+            color: bakeTargetType === 'cleaner' ? '#0f766e' : '#6b7280',
+            borderBottom: bakeTargetType === 'cleaner' ? '2px solid #0f766e' : '2px solid transparent',
+            cursor: processing ? 'not-allowed' : 'pointer',
+            marginBottom: -7,
+          }}
+        >
+          {t.bakeModeCleaner}
+        </button>
       </div>
 
-      {/* PMX 模型嵌入区域 */}
-      <div>
-        <div style={{ fontSize: 12, fontWeight: 600, color: '#374151', marginBottom: 6 }}>
-          {t.baseModel}
+      {bakeTargetType === 'cleaner' ? (
+        <div
+          style={{
+            padding: '12px',
+            borderRadius: 6,
+            border: '1px solid #ccfbf1',
+            background: '#f0fdfa',
+            fontSize: 11,
+            color: '#134e4a',
+            lineHeight: 1.6,
+          }}
+        >
+          <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 8, color: '#0f766e' }}>
+            {t.cleanerLeftTipTitle}
+          </div>
+          <ul style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {t.cleanerLeftTips.map((tip, i) => (
+              <li key={i}>{tip}</li>
+            ))}
+          </ul>
         </div>
+      ) : (
+        <>
+          {/* PMX 模型嵌入区域 */}
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: '#374151', marginBottom: 6 }}>
+              {t.baseModel}
+            </div>
 
         <div
           onDragOver={handleDragOver}
@@ -290,9 +333,7 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
           <input
             ref={folderInputRef}
             type="file"
-            // @ts-ignore
-            webkitdirectory=""
-            directory=""
+            {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
             onChange={handlePmxFileChange}
             style={{ display: 'none' }}
           />
@@ -358,7 +399,7 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
           ref={vmdInputRef}
           type="file"
           multiple={bakeTargetType === 'motion'}
-          accept={bakeTargetType === 'camera' ? '.vmd' : '.vmd,.fbx,.npy,.bvh,.anim,.json'}
+          accept={bakeTargetType === 'camera' ? '.vmd' : '.vmd,.glb,.gltf,.vrma,.fbx,.npy,.bvh,.anim,.json'}
           onChange={(e) => void handleVmdFileChange(e, 'auto')}
           style={{ display: 'none' }}
         />
@@ -516,6 +557,8 @@ export const DropZoneSection: React.FC<DropZoneSectionProps> = ({ t, pipeline })
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

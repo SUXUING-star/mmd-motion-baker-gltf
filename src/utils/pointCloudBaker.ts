@@ -5,6 +5,7 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { HUMANOID_BONES, HumanoidBoneName } from '../types/boneMapping';
 import { LandmarkData, LandmarkFrame } from '../types/types';
 import { BakerRenderCallback, loadPmxMeshOnly } from './baker';
+import { parseGlbToFrames } from './glbLoader';
 import { createHumanoidBoneHierarchy } from './motionExporter';
 
 export interface PointCloudBakerResult {
@@ -355,6 +356,14 @@ function buildCanonicalTPoseRest(scale: number): Record<string, [number, number,
  * 3. 根坐标去绝对偏移：消除首有效帧 Hips XZ 漂移，将脚底基准对齐到地面 Y=0
  * 4. 按真实 3D 腿骨链长度中位数自动缩放到 MMD 物理尺寸（~8.7 腿长）
  */
+export function normalizePointCloudFramesPublic(
+  rawFrames: LandmarkFrame[],
+  rawRest?: Record<string, [number, number, number]>,
+  smplDirect?: SmplDirectRotationData
+) {
+  return normalizePointCloudFrames(rawFrames, rawRest, smplDirect);
+}
+
 function normalizePointCloudFrames(
   rawFrames: LandmarkFrame[],
   rawRest?: Record<string, [number, number, number]>,
@@ -1502,6 +1511,12 @@ export async function bakePointCloudMotion(
         ? await (await fetch(targetFile)).text()
         : await targetFile.text();
     parsed = parseJsonPointCloud(txt);
+  } else if (filename.endsWith('.glb') || filename.endsWith('.gltf') || filename.endsWith('.vrma')) {
+    const buf =
+      typeof targetFile === 'string'
+        ? await (await fetch(targetFile)).arrayBuffer()
+        : await targetFile.arrayBuffer();
+    parsed = await parseGlbToFrames(buf);
   } else {
     throw new Error(`不支持的动作文件格式: ${filename}`);
   }
