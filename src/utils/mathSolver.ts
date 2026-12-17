@@ -2,9 +2,10 @@
 import * as THREE from 'three';
 import { solveFingers } from '../solvers/fingerSolver';
 import { solveHips } from '../solvers/hipsSolver';
+import { LandmarkCache, toLandmarkCache } from '../solvers/landmarkCache';
 import { solveLimbs } from '../solvers/limbSolver';
 import { SequenceSolveResult, solveHumanoidRotationLoop } from '../solvers/loopSolver';
-import { ensureQuatContinuity, getV, hasBone } from '../solvers/mathUtils';
+import { ensureQuatContinuity } from '../solvers/mathUtils';
 import { solveSpine } from '../solvers/spineSolver';
 import { HUMANOID_BONES, HumanoidBoneName, StandardBone } from '../types/boneMapping';
 import { LandmarkData, LandmarkFrame } from '../types/types';
@@ -15,24 +16,27 @@ import {
     RootPostProcessConfig,
 } from './rootPostProcess';
 
+/**
+ * 求解单帧完整人体姿态（全解算器共享同一个 frameCache 与全局单例 restCache）。
+ */
 function solveSingleFramePose(
-  lm: Record<string, [number, number, number]>,
+  cache: LandmarkCache,
   scaleFactor: number,
   ankleBaseY: number,
-  restLm?: Record<string, [number, number, number]>
+  restCache?: LandmarkCache
 ): { hipsPos: THREE.Vector3; localMap: Record<HumanoidBoneName, THREE.Quaternion> } {
-  const hips = solveHips(lm, scaleFactor, ankleBaseY, restLm);
-  const spine = solveSpine(lm, hips.hipsWorldQ, hips.hipForward, restLm);
+  const hips = solveHips(cache, scaleFactor, ankleBaseY, restCache);
+  const spine = solveSpine(cache, hips.hipsWorldQ, hips.hipForward, restCache);
   const limbs = solveLimbs(
-    lm,
+    cache,
     spine.spineWorldQ,
     hips.hipsWorldQ,
     hips.hipSideOrtho,
     spine.spineUp,
-    restLm
+    restCache
   );
-  const leftFingers = solveFingers(lm, true, limbs.leftHandWorldQ, restLm);
-  const rightFingers = solveFingers(lm, false, limbs.rightHandWorldQ, restLm);
+  const leftFingers = solveFingers(cache, true, limbs.leftHandWorldQ, restCache);
+  const rightFingers = solveFingers(cache, false, limbs.rightHandWorldQ, restCache);
 
   return {
     hipsPos: hips.hipsPosition,
@@ -46,11 +50,14 @@ function solveSingleFramePose(
   };
 }
 
+/**
+ * 连续解算序列帧。
+ */
 function solveSequenceContinuous(
   seqFrames: LandmarkFrame[],
   scaleFactor: number,
   ankleBaseY: number,
-  restLm: Record<string, [number, number, number]> | undefined,
+  restCache?: LandmarkCache,
   initPrevQuats?: Partial<Record<HumanoidBoneName, THREE.Quaternion>>
 ): SequenceSolveResult {
   const hipsArr: THREE.Vector3[] = [];
@@ -62,11 +69,13 @@ function solveSequenceContinuous(
   };
 
   for (let i = 0; i < seqFrames.length; i++) {
+    // 每一帧实例化一个 cache，该帧内部全部算子复用该缓存
+    const frameCache = new LandmarkCache(seqFrames[i].landmarks);
     const { hipsPos, localMap } = solveSingleFramePose(
-      seqFrames[i].landmarks,
+      frameCache,
       scaleFactor,
       ankleBaseY,
-      restLm
+      restCache
     );
     hipsArr.push(hipsPos);
 
@@ -82,7 +91,7 @@ function solveSequenceContinuous(
 }
 
 /**
- * 导出前对 52 根骨骼四元数施加对称高斯 SLERP 平滑，消除 IK/方向解算产生的关节旋转抖动
+ * 高斯 SLERP 平滑。
  */
 function applyQuaternionSlerpSmoothing(
   quatTracksData: Record<HumanoidBoneName, number[]>,
@@ -124,9 +133,9 @@ function applyQuaternionSlerpSmoothing(
         const dot = arr[j4] * bx + arr[j4 + 1] * by + arr[j4 + 2] * bz + arr[j4 + 3] * bw;
         const sgn = dot < 0 ? -1 : 1;
         ax += arr[j4] * sgn * w;
-        ay += arr[j4 + 1] * sgn * w;
-        az += arr[j4 + 2] * sgn * w;
-        aw += arr[j4 + 3] * sgn * w;
+        ay += arr[j4] * sgn * w;
+        az += arr[j4] * sgn * w;
+        aw += arr[j4] * sgn * w;
       }
 
       qOrig.set(bx, by, bz, bw).normalize();
@@ -145,6 +154,9 @@ function applyQuaternionSlerpSmoothing(
   }
 }
 
+/**
+ * 求解 52 根标准骨骼四元数主动画轨道。
+ */
 export function solveAllHumanoidQuaternions(
   data: LandmarkData | LandmarkDataWithPostProcess | LandmarkDataWithSmpl,
   rootPostProcessOverride?: RootPostProcessConfig
@@ -158,7 +170,7 @@ export function solveAllHumanoidQuaternions(
   const rootPostProcess = rootPostProcessOverride ?? extData.rootPostProcess;
   const smoothStrength = extData.smoothStrength ?? 0;
 
-  // 优先走 SMPL / SMPL-X 原生 52 根局部四元数直通通道（保留全部 30 根手指及手腕扭转，跳过方向 IK 反解）
+  // SMPL-X 原生通道
   const smplDirect = extData.smplDirectRotations;
   if (
     smplDirect &&
@@ -201,16 +213,17 @@ export function solveAllHumanoidQuaternions(
     return { times, hipsPositions, quatTracksData };
   }
 
-  const f0 = frames[0].landmarks;
-  const restLm = data.restLandmarks;
+  // 关键优化：绑定姿态只在此处包装成单例 restCache，后续千帧直接复用，不再重复解析！
+  const restCache = data.restLandmarks ? toLandmarkCache(data.restLandmarks) : undefined;
 
-  const pPelvis0 = hasBone(f0, StandardBone.Hips)
-    ? getV(f0, StandardBone.Hips)
-    : getV(f0, StandardBone.Root, new THREE.Vector3(0, 9.5, 0));
+  const f0Cache = new LandmarkCache(frames[0].landmarks);
+  const pPelvis0 = f0Cache.has(StandardBone.Hips)
+    ? f0Cache.get(StandardBone.Hips)
+    : f0Cache.get(StandardBone.Root, new THREE.Vector3(0, 9.5, 0));
   const pPelvis0Y = pPelvis0.y;
 
-  const pLAnkle0Y = getV(f0, StandardBone.LeftFoot, new THREE.Vector3(0, 1.0, 0)).y;
-  const pRAnkle0Y = getV(f0, StandardBone.RightFoot, new THREE.Vector3(0, 1.0, 0)).y;
+  const pLAnkle0Y = f0Cache.get(StandardBone.LeftFoot, new THREE.Vector3(0, 1.0, 0)).y;
+  const pRAnkle0Y = f0Cache.get(StandardBone.RightFoot, new THREE.Vector3(0, 1.0, 0)).y;
   const ankleBaseY = (pLAnkle0Y + pRAnkle0Y) / 2;
 
   const mmdLegSpan = Math.max(0.5, pPelvis0Y - ankleBaseY);
@@ -218,7 +231,7 @@ export function solveAllHumanoidQuaternions(
 
   if (data.loopMode) {
     const loopResult = solveHumanoidRotationLoop(data, (seq, initPrev) =>
-      solveSequenceContinuous(seq, scaleFactor, ankleBaseY, restLm, initPrev)
+      solveSequenceContinuous(seq, scaleFactor, ankleBaseY, restCache, initPrev)
     );
     applyQuaternionSlerpSmoothing(loopResult.quatTracksData, smoothStrength);
     applyRootPostProcessToSolvedHumanoid(
@@ -235,7 +248,7 @@ export function solveAllHumanoidQuaternions(
   const quatTracksData: Record<HumanoidBoneName, number[]> = {} as any;
   HUMANOID_BONES.forEach((k) => (quatTracksData[k] = []));
 
-  const res = solveSequenceContinuous(frames, scaleFactor, ankleBaseY, restLm);
+  const res = solveSequenceContinuous(frames, scaleFactor, ankleBaseY, restCache);
   for (let i = 0; i < frameCount; i++) {
     const hp = res.hipsArr[i];
     hipsPositions.push(hp.x, hp.y, hp.z);

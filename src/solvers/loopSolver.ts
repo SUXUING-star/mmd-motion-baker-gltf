@@ -45,10 +45,23 @@ const CORE_BONE_WEIGHTS: Array<{ keys: string[]; weight: number }> = [
   { keys: ['rightFoot', 'RightFoot', '右足首'], weight: 1.4 },
 ];
 
+/**
+ * 获取骨盆关键点位置三维坐标。
+ *
+ * @param lm - 关键点位置字典
+ * @returns 骨盆 [x, y, z] 坐标数组
+ */
 function getHipsPos(lm: Record<string, [number, number, number]>): [number, number, number] {
   return lm['Hips'] || lm['hips'] || lm['下半身'] || lm['Root'] || lm['センター'] || [0, 0, 0];
 }
 
+/**
+ * 健壮获取核心躯干/四肢骨骼关键点坐标。
+ *
+ * @param lm - 关键点位置字典
+ * @param keys - 骨骼候选名称列表
+ * @returns 命中骨骼的 [x, y, z] 坐标数组，未命中返回 null
+ */
 function getCoreBonePos(
   lm: Record<string, [number, number, number]>,
   keys: string[]
@@ -60,6 +73,14 @@ function getCoreBonePos(
   return null;
 }
 
+/**
+ * 计算两帧之间的骨骼加权位姿距离（Pose Distance）。
+ * 算法原理：排除 30 根手指的高频噪点稀释，对 16 个核心动力学骨骼执行骨盆相对位移加权平方欧氏距离计算。
+ *
+ * @param frameA - 帧 A
+ * @param frameB - 帧 B
+ * @returns 归一化后的加权姿态几何距离
+ */
 function calculateCorePoseDistance(frameA: LandmarkFrame, frameB: LandmarkFrame): number {
   const hipsA = getHipsPos(frameA.landmarks);
   const hipsB = getHipsPos(frameB.landmarks);
@@ -98,6 +119,16 @@ function calculateCorePoseDistance(frameA: LandmarkFrame, frameB: LandmarkFrame)
   return count > 0 ? distSqSum / count : Infinity;
 }
 
+/**
+ * 计算两帧局部运动时空窗口距离（姿态距离 + 一阶速度差分）。
+ * 算法原理：仅凭单帧几何重合可能存在速度反向冲突（例如一次挥手上升与一次挥手下落穿过相同位置）。
+ * 引入 5 帧时间差分窗口计算各骨骼瞬时运动速度差，确保循环接缝处的速度方向同向，杜绝接缝折角突变。
+ *
+ * @param frames - 序列全部帧集合
+ * @param idxA - 帧 A 索引
+ * @param idxB - 帧 B 索引
+ * @returns 融合位姿与速度的一体化时空距离
+ */
 function calculateCoreMotionWindowDistance(
   frames: LandmarkFrame[],
   idxA: number,
@@ -146,6 +177,12 @@ function calculateCoreMotionWindowDistance(
   return poseDist * 0.5 + avgVelDiff * 1.8;
 }
 
+/**
+ * 依据全动作全局幅度自适应计算动态能量阈值。
+ *
+ * @param frames - 序列关键点帧数组
+ * @returns 动作能量阈值
+ */
 function computeMotionEnergyThreshold(frames: LandmarkFrame[]): number {
   const total = frames.length;
   if (total < 6) return 0.0005;
@@ -158,6 +195,15 @@ function computeMotionEnergyThreshold(frames: LandmarkFrame[]): number {
   return Math.max(0.0002, Math.min(0.002, maxDist * 0.08));
 }
 
+/**
+ * 检测候选周期区间内是否存在有效的主体运动幅度，剔除纯静止死区。
+ *
+ * @param frames - 关键点帧数组
+ * @param start - 起始帧
+ * @param end - 结束帧
+ * @param threshold - 能量阈值
+ * @returns 该段区间是否包含活跃运动
+ */
 function hasActiveMotionInSegment(
   frames: LandmarkFrame[],
   start: number,
@@ -173,6 +219,15 @@ function hasActiveMotionInSegment(
   return Math.max(d1, d2, d3) > threshold;
 }
 
+/**
+ * 自动搜索点云动捕动作中的最佳无缝循环候选区间（Loop Candidates）。
+ * 算法原理：结合粗粒度跳跃搜索与细粒度局部极小值收敛，评估姿态相似度、运动速度同向性与动作活跃度。
+ *
+ * @param landmarkData - 动捕原始点云数据
+ * @param minGapFrames - 构成一个周期的最小间隔帧数（默认 24 帧）
+ * @param maxCandidates - 最大推荐候选区间数量
+ * @returns 循环候选区间数组（按评分从高到低排序）
+ */
 export function findLoopCandidatesInSolver(
   landmarkData: LandmarkData,
   minGapFrames = 24,
@@ -244,6 +299,14 @@ export function findLoopCandidatesInSolver(
   return result;
 }
 
+/**
+ * 给定起始帧时，向前搜索匹配度最佳的无缝闭环终点帧。
+ *
+ * @param landmarkData - 动捕点云数据
+ * @param startFrameIndex - 用户选定的循环起点帧索引
+ * @param minGapFrames - 最小循环跨度帧数
+ * @returns 最佳结束帧索引、对应时间戳及最小匹配距离
+ */
 export function findBestLoopEndFrameInSolver(
   landmarkData: LandmarkData,
   startFrameIndex = 0,
@@ -283,6 +346,15 @@ export function findBestLoopEndFrameInSolver(
 // 二、数学内核：Lie 代数 so(3) + 周期性热核扩散（严格凸组合，绝不过冲）
 // ============================================================================
 
+/**
+ * 四元数李代数对数映射 (Quaternion Logarithmic Map)。
+ * 将单位四元数 q ∈ S^3 映射至其对应的李代数向量空间 so(3) ≅ R^3。
+ * 数学公式：log(q) = (θ / sin(θ/2)) * [x, y, z]^T，其中 θ = 2 * acos(w)。
+ *
+ * @param q - 单位四元数
+ * @param out - 承接旋转旋转向量的结果对象
+ * @returns 映射到李代数 切空间的 3D 旋转向量
+ */
 function quatLog(q: THREE.Quaternion, out: THREE.Vector3): THREE.Vector3 {
   let x = q.x, y = q.y, z = q.z, w = q.w;
   if (w < 0) {
@@ -295,6 +367,15 @@ function quatLog(q: THREE.Quaternion, out: THREE.Vector3): THREE.Vector3 {
   return out.set(x * scale, y * scale, z * scale);
 }
 
+/**
+ * 四元数李代数指数映射 (Quaternion Exponential Map)。
+ * 将李代数向量 v ∈ so(3) 映射回四维超球面单位四元数 S^3。
+ * 数学公式：exp(v) = [sin(θ/2) * (v/θ), cos(θ/2)]，其中 θ = |v|。
+ *
+ * @param v - 李代数 3D 旋转向量
+ * @param out - 承接四元数的结果对象
+ * @returns 映射回 S^3 流形上的单位四元数
+ */
 function quatExp(v: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
   const angle = v.length();
   if (angle < 1e-7) return out.set(v.x * 0.5, v.y * 0.5, v.z * 0.5, 1).normalize();
@@ -303,6 +384,15 @@ function quatExp(v: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
   return out.set(v.x * s, v.y * s, v.z * s, Math.cos(halfAngle)).normalize();
 }
 
+/**
+ * 计算接缝局部升余弦扩散权重 (Raised-Cosine Diffusion Weight)。
+ * 保证接缝处扩散连续可微，边界平滑过渡为零，避免边缘出现阶跃断层。
+ *
+ * @param idx - 当前帧索引
+ * @param frameCount - 循环总帧数
+ * @param radius - 接缝扩散作用半径
+ * @returns 介于 [0, 1] 之间的平滑扩散权重
+ */
 function getSeamDiffusionWeight(idx: number, frameCount: number, radius: number): number {
   const E = frameCount - 1;
   const minDist = Math.min(idx, E - idx);
@@ -310,6 +400,17 @@ function getSeamDiffusionWeight(idx: number, frameCount: number, radius: number)
   return 0.5 * (1 + Math.cos((Math.PI * minDist) / radius));
 }
 
+/**
+ * 标量轨迹一维周期闭合后处理。
+ * 算法原理：
+ * 1. 线性倾斜分摊首尾差：从 0 到 E 施加零加速度偏差线性斜坡，强制使 values[0] === values[E]；
+ * 2. 周期性热核滤波：在接缝两侧 radius 范围内，跨越首尾端点 (i - 1 + period) % period 施加离散热扩散平滑，消除接缝折角。
+ *
+ * @param values - 标量轨迹数据缓冲区（原地更新）
+ * @param frameCount - 帧数
+ * @param seamRadius - 接缝平滑扩散半径
+ * @param passes - 热核迭代平滑轮数
+ */
 function closeScalarTrackPeriodic(
   values: Float64Array,
   frameCount: number,
@@ -359,6 +460,12 @@ function closeScalarTrackPeriodic(
 // 三、预览与主体构建器（严格回归纯净 1.000 单周期闭合架构，零前导污染）
 // ============================================================================
 
+/**
+ * 深拷贝单帧关键点与表情数据。
+ *
+ * @param frame - 待拷贝的原始关键点帧
+ * @returns 独立的深度拷贝帧对象
+ */
 function cloneFrame(frame: LandmarkFrame): LandmarkFrame {
   const lm: Record<string, [number, number, number]> = {};
   for (const k in frame.landmarks) {
@@ -373,6 +480,13 @@ function cloneFrame(frame: LandmarkFrame): LandmarkFrame {
   };
 }
 
+/**
+ * 原地平移单帧所有骨骼关键点的水平平面位置 (X, Z)。
+ *
+ * @param frame - 关键点帧（原地修改）
+ * @param dx - X 轴平移增量
+ * @param dz - Z 轴平移增量
+ */
 function shiftFrameXZInPlace(frame: LandmarkFrame, dx: number, dz: number) {
   for (const k in frame.landmarks) {
     const p = frame.landmarks[k];
@@ -381,6 +495,20 @@ function shiftFrameXZInPlace(frame: LandmarkFrame, dx: number, dz: number) {
   }
 }
 
+/**
+ * 构建无缝循环动画的点云数据集结构（支持 Overlap 交叉淡入淡出与原地位移对齐）。
+ * 算法原理：
+ * 1. Overlap 模式：利用主体外前瞻帧与开头引导帧执行 Hermite 五次平滑融合，第 0 帧与末尾帧完全自洽重合；
+ * 2. inPlace 原地位移消除：线性扣除周期内 X/Z 轴向全局位移漂移，生成原地循环动作；
+ * 3. Warp 模式：若结尾帧不足以支撑 Overlap，则对全轨迹执行一维周期热核闭合。
+ *
+ * @param landmarkData - 动捕原始点云结构体
+ * @param startFrameIndex - 循环起始帧索引
+ * @param endFrameIndex - 循环结束帧索引
+ * @param blendDuration - 交叉融合过渡时间（秒）
+ * @param inPlace - 是否消除水平面位移生成原地循环动画（默认 true）
+ * @returns 加工后纯净闭合的 LandmarkData 结构体
+ */
 export function buildLoopedLandmarkData(
   landmarkData: LandmarkData,
   startFrameIndex: number,
@@ -582,6 +710,18 @@ export function buildLoopedLandmarkData(
 // 四、核心出口：旋转空间 (S^3) + Hips 位移空间 (R^3) 统一闭环解算
 // ============================================================================
 
+/**
+ * 求解循环姿态全量骨骼动画（四元数空间 S^3 与骨盆位移 R^3 的统合闭环）。
+ * 算法原理：
+ * 1. 求解主体骨骼链与桥接段姿态；
+ * 2. 在四维超球面 S^3 上执行桥接段 SLERP 交叉融合；
+ * 3. 李代数全周期旋转差分摊销：dVec = log(q0 * qE^-1)，并向各帧均摊；
+ * 4. 周期热核磨圆：跨接缝执行 SLERP 严格凸组合磨圆，确保循环播放第一帧与末尾帧角速度连续。
+ *
+ * @param data - 循环动作点云数据集
+ * @param solveSequence - 序列连续求解回调函数
+ * @returns 包含时间轴、Hips 轨迹及 52 根骨骼四元数平滑轨迹的解算结果
+ */
 export function solveHumanoidRotationLoop(
   data: LandmarkData,
   solveSequence: SequenceSolverFn

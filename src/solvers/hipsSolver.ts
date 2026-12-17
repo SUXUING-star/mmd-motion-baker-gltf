@@ -1,46 +1,24 @@
 // src/solvers/hipsSolver.ts
 import * as THREE from 'three';
 import { StandardBone } from '../types/boneMapping';
-import { getV, hasBone, inv, makeOrthoBasis } from './mathUtils';
+import { LandmarkCache, toLandmarkCache } from './landmarkCache';
+import { inv, makeOrthoBasis } from './mathUtils';
 
-function computeRawHipsBasis(lm: Record<string, [number, number, number]>) {
-  const rawCenter = getV(lm, StandardBone.Root);
-  const pLHip = getV(lm, StandardBone.LeftUpperLeg, rawCenter);
-  const pRHip = getV(lm, StandardBone.RightUpperLeg, rawCenter);
+/**
+ * 计算骨盆关键点几何中心及原始世界正交参考系。
+ *
+ * @param cache - 姿态缓存组件
+ * @returns 包含正交姿态四元数、几何中心及各轴向量的对象
+ */
+function computeRawHipsBasis(cache: LandmarkCache) {
+  const hipJointCenter = cache.hipJointCenter;
+  let pPelvis = cache.pelvis;
+  if (pPelvis.lengthSq() < 1e-4) pPelvis = cache.root;
 
-  // 1. 骨盆对称几何中心
-  const hipJointCenter = new THREE.Vector3().addVectors(pLHip, pRHip).multiplyScalar(0.5);
-
-  let pPelvis = hasBone(lm, StandardBone.Hips)
-    ? getV(lm, StandardBone.Hips)
-    : hipJointCenter;
-  if (pPelvis.lengthSq() < 1e-4) pPelvis = rawCenter;
-
-  // 2. 躯干垂直向上参考：优先取脊柱中段（UpperChest / Neck），仅少量混合双肩中点，避免甩臂耸肩带歪骨盆
-  const pChest = getV(lm, StandardBone.Spine, pPelvis);
-  const pUpperChest = getV(lm, StandardBone.Chest, pChest);
-  const pNeck = getV(lm, StandardBone.Neck, pUpperChest);
-  const pLShoulder = getV(
-    lm,
-    StandardBone.LeftShoulder,
-    getV(lm, StandardBone.LeftUpperArm, pUpperChest)
-  );
-  const pRShoulder = getV(
-    lm,
-    StandardBone.RightShoulder,
-    getV(lm, StandardBone.RightUpperArm, pUpperChest)
-  );
-  const shoulderMid = new THREE.Vector3().addVectors(pLShoulder, pRShoulder).multiplyScalar(0.5);
-
-  let torsoAnchor = shoulderMid;
-  if (hasBone(lm, StandardBone.Chest) && pUpperChest.distanceTo(hipJointCenter) > 0.35) {
-    torsoAnchor = pUpperChest.clone().lerp(shoulderMid, 0.25);
-  } else if (hasBone(lm, StandardBone.Neck) && pNeck.distanceTo(hipJointCenter) > 0.35) {
-    torsoAnchor = pNeck.clone().lerp(shoulderMid, 0.25);
-  }
+  const torsoAnchor = cache.torsoAnchor;
 
   // 3. 骨盆侧向向量（右胯 -> 左胯）
-  let hipSide = new THREE.Vector3().subVectors(pLHip, pRHip);
+  let hipSide = cache.diff(StandardBone.RightUpperLeg, StandardBone.LeftUpperLeg);
   if (hipSide.lengthSq() < 1e-4) {
     hipSide = new THREE.Vector3(1, 0, 0);
   } else {
@@ -70,18 +48,29 @@ function computeRawHipsBasis(lm: Record<string, [number, number, number]>) {
   return { hipsWorldQ, hipJointCenter, pPelvis, hipUp, hipForward, hipSideOrtho };
 }
 
+/**
+ * 求解单帧骨盆世界姿态与全局位移。
+ *
+ * @param lmInput - 关键点缓存或字典
+ * @param scaleFactor - 骨骼缩放系数
+ * @param ankleBaseY - 初始双踝高度基准
+ * @param restLmInput - 绑定姿态缓存或字典
+ * @returns 骨盆世界旋转与位移信息
+ */
 export function solveHips(
-  lm: Record<string, [number, number, number]>,
+  lmInput: LandmarkCache | Record<string, [number, number, number]>,
   scaleFactor: number,
   ankleBaseY: number,
-  restLm?: Record<string, [number, number, number]>
+  restLmInput?: LandmarkCache | Record<string, [number, number, number]>
 ) {
-  const raw = computeRawHipsBasis(lm);
+  const cache = toLandmarkCache(lmInput);
+  const raw = computeRawHipsBasis(cache);
   let hipsWorldQ = raw.hipsWorldQ;
 
   // 扣除模型 Rest Pose 骨盆自带倾角
-  if (restLm) {
-    const restRaw = computeRawHipsBasis(restLm);
+  if (restLmInput) {
+    const restCache = toLandmarkCache(restLmInput);
+    const restRaw = computeRawHipsBasis(restCache);
     hipsWorldQ = hipsWorldQ.clone().multiply(inv(restRaw.hipsWorldQ)).normalize();
   }
 
