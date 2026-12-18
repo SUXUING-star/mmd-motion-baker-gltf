@@ -262,11 +262,28 @@ function resampleSmplDirectRotations(
   const qA = new THREE.Quaternion();
   const qB = new THREE.Quaternion();
 
+  const readSafeQuat = (arr: number[], offset: number, out: THREE.Quaternion) => {
+    const x = arr[offset];
+    const y = arr[offset + 1];
+    const z = arr[offset + 2];
+    const w = arr[offset + 3];
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Number.isFinite(w)) {
+      const lenSq = x * x + y * y + z * z + w * w;
+      if (lenSq > 1e-12) {
+        return out.set(x, y, z, w).normalize();
+      }
+    }
+    return out.set(0, 0, 0, 1);
+  };
+
   for (const bone of HUMANOID_BONES) {
     const src = smplDirect.quats[bone];
     const dst = new Array<number>(outCount * 4);
     if (!src || src.length === 0) {
       for (let j = 0; j < outCount; j++) {
+        dst[j * 4 + 0] = 0;
+        dst[j * 4 + 1] = 0;
+        dst[j * 4 + 2] = 0;
         dst[j * 4 + 3] = 1;
       }
       outQuats[bone] = dst;
@@ -280,14 +297,14 @@ function resampleSmplDirectRotations(
       const idx1 = anchorIndices[s1] * 4;
       const a = alphas[j];
 
-      qA.set(src[idx0], src[idx0 + 1], src[idx0 + 2], src[idx0 + 3]).normalize();
+      readSafeQuat(src, idx0, qA);
       if (s0 === s1 || a <= 1e-6) {
         dst[j * 4 + 0] = qA.x;
         dst[j * 4 + 1] = qA.y;
         dst[j * 4 + 2] = qA.z;
         dst[j * 4 + 3] = qA.w;
       } else {
-        qB.set(src[idx1], src[idx1 + 1], src[idx1 + 2], src[idx1 + 3]).normalize();
+        readSafeQuat(src, idx1, qB);
         if (qA.dot(qB) < 0) {
           qB.set(-qB.x, -qB.y, -qB.z, -qB.w);
         }
@@ -551,8 +568,16 @@ export function applyMotionSmoothing(
     };
   }
 
+  let isStrictlyIncreasing = true;
+  for (let idx = 0; idx < rawCount; idx++) {
+    const t = rawFrames[idx].time;
+    if (!Number.isFinite(t) || (idx > 0 && t <= rawFrames[idx - 1].time + 1e-6)) {
+      isStrictlyIncreasing = false;
+      break;
+    }
+  }
   const rawTimes = rawFrames.map((f, idx) =>
-    Number.isFinite(f.time) ? f.time : idx / rawFps
+    isStrictlyIncreasing ? f.time : idx / rawFps
   );
 
   const extData = rawData as LandmarkDataWithSmpl;

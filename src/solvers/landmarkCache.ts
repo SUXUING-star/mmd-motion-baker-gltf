@@ -12,7 +12,7 @@ import { BONE_CANDIDATE_MAP, StandardBone, StandardBoneKey } from '../types/bone
  */
 export class LandmarkCache {
   private readonly lm: Record<string, [number, number, number]>;
-  private readonly vecMap = new Map<string, THREE.Vector3>();
+  private readonly vecMap = new Map<string, THREE.Vector3 | null>();
   private readonly hasMap = new Map<string, boolean>();
 
   // 语义化空间派生属性缓存
@@ -54,9 +54,11 @@ export class LandmarkCache {
    * @param fallback - 骨骼缺失时的回退向量
    * @returns 骨骼世界坐标向量引用
    */
-  get(name: StandardBoneKey | string, fallback?: THREE.Vector3): THREE.Vector3 {
-    const cached = this.vecMap.get(name);
-    if (cached) return cached;
+   get(name: StandardBoneKey | string, fallback?: THREE.Vector3): THREE.Vector3 {
+    if (this.vecMap.has(name)) {
+      const cached = this.vecMap.get(name);
+      return cached ?? (fallback ? fallback.clone() : new THREE.Vector3());
+    }
 
     let vec: THREE.Vector3 | null = null;
     if (this.lm[name]) {
@@ -76,12 +78,8 @@ export class LandmarkCache {
       }
     }
 
-    if (!vec) {
-      vec = fallback ? fallback.clone() : new THREE.Vector3();
-    }
-
     this.vecMap.set(name, vec);
-    return vec;
+    return vec ?? (fallback ? fallback.clone() : new THREE.Vector3());
   }
 
   /**
