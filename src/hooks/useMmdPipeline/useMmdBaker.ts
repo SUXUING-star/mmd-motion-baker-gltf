@@ -6,10 +6,11 @@ import { CameraAnimationData } from '../../solvers/cameraSolver';
 import { LandmarkData, ModelMorphInfo } from '../../types/types';
 import { bakePure3DLandmarks, BakerResult, loadPmxMeshOnly } from '../../utils/baker';
 import { bakeCameraVmd } from '../../utils/cameraBaker';
+import { extractTargetRestLandmarksFromMesh } from '../../utils/handSemanticFix';
 import { bakePointCloudMotion, isVmdFilename } from '../../utils/pointCloudBaker';
 import {
-    analyzeVmdExpressions,
-    VmdExpressionTrackSummary,
+  analyzeVmdExpressions,
+  VmdExpressionTrackSummary,
 } from '../../utils/vmdExpressionAnalyzer';
 
 export type StatusType = 'ready' | 'analyzing' | 'ready_to_export' | 'exporting' | 'error';
@@ -78,6 +79,9 @@ export function useMmdBaker({
   const [processing, setProcessing] = useState<boolean>(false);
   const [sessionVersion, setSessionVersion] = useState<number>(0);
 
+  const targetRestLandmarksRef = useRef<Record<string, [number, number, number]> | null>(null);
+  const [isVmdMode, setIsVmdMode] = useState<boolean>(true);
+
   const prevFilesChangeRef = useRef(files.changeVersion);
   useEffect(() => {
     if (files.changeVersion !== prevFilesChangeRef.current) {
@@ -92,6 +96,7 @@ export function useMmdBaker({
     cameraDataRef.current = null;
     meshPreviewRef.current.mesh = null;
     meshPreviewRef.current.hasClipAnimation = false;
+    targetRestLandmarksRef.current = null;
     setAvailableMorphs([]);
     setVmdExpressionTracks([]);
     setProgress(0);
@@ -128,6 +133,9 @@ export function useMmdBaker({
               },
               extraFiles
             );
+        const vmdFlag = isVmdFilename(motionTarget);
+        setIsVmdMode(vmdFlag);
+        targetRestLandmarksRef.current = extractTargetRestLandmarksFromMesh(result.mesh);
 
         rawLandmarkDataRef.current = result.landmarkData;
         rawAnimationClipRef.current = result.animation ?? null;
@@ -303,5 +311,7 @@ export function useMmdBaker({
     startBake,
     loadDefaultDemo,
     sessionVersion,
+    targetRestLandmarksRef,
+    isVmdMode,
   };
 }

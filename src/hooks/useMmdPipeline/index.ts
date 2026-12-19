@@ -8,6 +8,7 @@ import { VrmaMetaOptions } from '../../utils/motionExporter';
 import { smoothAnimationClip } from '../../utils/motionSmoother';
 import { VmdExportOptions } from '../../utils/vmdEncoder';
 import { analyzeVmdExpressions, VmdExpressionTrackSummary } from '../../utils/vmdExpressionAnalyzer';
+import { HandSemanticFixController, useHandSemanticFix } from './useHandSemanticFix';
 import { LoopController, useLoopController } from './useLoopController';
 import {
   BakerThreeBridge,
@@ -27,8 +28,7 @@ import {
 } from './useTimelinePlayback';
 
 export type {
-  BakeTargetType,
-  LoopController,
+  BakeTargetType, HandSemanticFixController, LoopController,
   MotionSmoothController,
   RootPostProcessController,
   StatusType,
@@ -57,6 +57,7 @@ export interface MmdPipeline {
   clearVmdFiles: () => void;
   resetPmx: () => void;
   timeline: TimelineController;
+  handSemanticFix: HandSemanticFixController;
   loop: LoopController;
   rootPostProcess: RootPostProcessController;
   motionSmooth: MotionSmoothController;
@@ -121,6 +122,19 @@ export function useMmdPipeline(
     endFrame: playback.endFrame,
   });
 
+  const handFix = useHandSemanticFix({
+    getBaseLandmarkData: loop.getActiveLandmarkData,
+    targetRestLandmarksRef: baker.targetRestLandmarksRef,
+    activeVmdTarget: files.activeVmdTarget,
+    isVmdMode: baker.isVmdMode,
+    sessionVersion: baker.sessionVersion,
+    smoothRevision: smoothing.smoothRevision,
+    isLoopBaked: loop.isLoopBaked,
+    maxFrames: playback.timeline.maxFrames,
+    startFrame: playback.startFrame,
+    endFrame: playback.endFrame,
+  });
+
   // 记录补帧前的基础帧数与当前总帧数，用于精确按比例拉伸循环区间与手调表情关键帧
   const prevBaseFramesRef = useRef<number>(0);
   const prevActiveFramesRef = useRef<number>(0);
@@ -153,6 +167,7 @@ export function useMmdPipeline(
 
     if (prevActiveTotal > 1 && nextActiveTotal > 1 && prevActiveTotal !== nextActiveTotal) {
       onTimelineScaleRef.current?.(prevActiveTotal - 1, nextActiveTotal - 1);
+      handFix.scaleLockedRange(prevActiveTotal - 1, nextActiveTotal - 1);
     }
 
     if (baker.rawAnimationClipRef.current && threeBridge.updateAnimationClip) {
@@ -192,7 +207,7 @@ export function useMmdPipeline(
 
   const exporter = useMotionExporter({
     bakeTargetType: baker.bakeTargetType,
-    getActiveLandmarkData: loop.getActiveLandmarkData,
+    getActiveLandmarkData: handFix.getFixedLandmarkData,
     cameraDataRef: baker.cameraDataRef,
     expressionTracks,
     rootPostProcess: root.rootPostProcess,
@@ -243,6 +258,8 @@ export function useMmdPipeline(
     loop: loop.loop,
     rootPostProcess: root.rootController,
     motionSmooth: smoothing.smoothController,
+
+    handSemanticFix: handFix.handSemanticController,
 
     exportingType: exporter.exportingType,
     downloadVrma: exporter.downloadVrma,

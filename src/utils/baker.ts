@@ -240,7 +240,8 @@ export async function bakePure3DLandmarks(
   pmxInput: File | string,
   vmdInput: File | File[] | string,
   onFrameRender?: BakerRenderCallback,
-  extraFiles?: File[]
+  extraFiles?: File[],
+  options?: { skipTrimRest?: boolean }
 ): Promise<BakerResult> {
   let pmxUrl: string;
   let vmdUrl: string;
@@ -437,7 +438,9 @@ export async function bakePure3DLandmarks(
     mesh.updateMatrixWorld(true);
 
     // 自动强力清除解算首尾的静态 A-Pose 空白帧
-    const cleanedFrames = cleanRestPoseFrames(rawBakedFrames, restLandmarks);
+    const cleanedFrames = options?.skipTrimRest
+      ? rawBakedFrames
+      : cleanRestPoseFrames(rawBakedFrames, restLandmarks);
     const effectiveTotalFrames = cleanedFrames.length;
     const effectiveDuration = effectiveTotalFrames > 0 ? cleanedFrames[effectiveTotalFrames - 1].time : 0;
 

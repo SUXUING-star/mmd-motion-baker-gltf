@@ -11,9 +11,9 @@ import { HUMANOID_BONES, HumanoidBoneName, StandardBone } from '../types/boneMap
 import { LandmarkData, LandmarkFrame } from '../types/types';
 import { LandmarkDataWithSmpl, SmplDirectRotationData } from './pointCloudBaker';
 import {
-  applyRootPostProcessToSolvedHumanoid,
-  LandmarkDataWithPostProcess,
-  RootPostProcessConfig,
+    applyRootPostProcessToSolvedHumanoid,
+    LandmarkDataWithPostProcess,
+    RootPostProcessConfig,
 } from './rootPostProcess';
 
 export interface SolvedHumanoidTracks {

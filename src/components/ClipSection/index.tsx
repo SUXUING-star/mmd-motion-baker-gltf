@@ -8,6 +8,7 @@ import {
   ExpressionContextMenuState,
 } from './ExpressionContextMenu';
 import { ExpressionControls } from './ExpressionControls';
+import { HandSemanticFixBar } from './HandSemanticFixBar';
 import { LoopInspectorBar } from './LoopInspectorBar';
 import { MotionSmoothBar } from './MotionSmoothBar';
 import { PrTimeline } from './PrTimeline';
@@ -28,11 +29,13 @@ export const ClipSection: React.FC<ClipSectionProps> = ({ t, pipeline, exprState
     loop,
     rootPostProcess,
     motionSmooth,
+    handSemanticFix,
     availableMorphs,
     vmdExpressionTracks,
     getFrameVmdExpressions,
     bakeTargetType,
     processing,
+    downloadVrma,
   } = pipeline;
 
   const [menuState, setMenuState] = useState<ExpressionContextMenuState | null>(null);
@@ -82,6 +85,16 @@ export const ClipSection: React.FC<ClipSectionProps> = ({ t, pipeline, exprState
         <MotionSmoothBar
           t={t}
           motionSmooth={motionSmooth}
+          disabled={processing}
+        />
+      )}
+
+      {!isCameraMode && (
+        <HandSemanticFixBar
+          t={t}
+          timeline={timeline}
+          handSemanticFix={handSemanticFix}
+          onTestExportVrma={() => void downloadVrma()}
           disabled={processing}
         />
       )}
