@@ -1,35 +1,35 @@
+# MMD to Humanoid Motion Converter
 
-# MMD to Humanoid & VRMA Motion Converter
+Convert MMD motion files (`.vmd`) into standard humanoid animations directly in your browser.
 
-Convert MMD motion files (`.vmd`) into standard Humanoid GLB and VRMA animations directly in your browser.
+## Supported Formats
+
+`VMD` / `GLB` / `VRMA` / `FBX` / `NPY` / `BVH` / `ANIM` / `JSON`
 
 ## How it works
 
-As we all know,directly retargeting MMD motion files onto standard humanoid rigs is difficult due to custom IK solvers, non-standard rest poses, and unique bone hierarchies.
+As we all know, directly retargeting MMD motion files onto standard humanoid rigs is difficult due to custom IK solvers, non-standard rest poses, and unique bone hierarchies.
 
-This tool solves the issue in two simple steps:
+This tool handles it in two steps:
 
 1. **FK Baking**: Runs the PMX model and VMD animation in Three.js frame-by-frame to extract 3D world coordinates of key skeletal joints.
-2. **Humanoid Retargeting**: Reconstructs bone rotations and root movement from the 3D coordinates, then exports the motion as GLB or VRMA.
+2. **Humanoid Retargeting**: Reconstructs bone rotations and root movement from the 3D coordinates, then exports the motion to your chosen format (`VMD` / `GLB` / `VRMA` / `FBX` / `NPY` / `BVH` / `ANIM` / `JSON`).
 
 ## Usage & Preview
-
-
 
 Test Page: https://suxuing-star.github.io/mmd-motion-baker-gltf/
 
 ```text
-Step1: Drop the MMD model(optional) and VMD Motion into the left panel.
+Step 1: Drop the MMD model (optional) and VMD motion into the left panel.
 ↓
-Step2: Press the  `Start Bake` button in the right panel.
+Step 2: Press the `Start Bake` button in the right panel.
 ↓
-Step3: Now you can edit the motion like video timeline.
+Step 3: Edit the motion on the timeline like a video editor.
 ↓
-Step4: Press the Export GLB/VRMA Button in the right.
+Step 4: Export to your target format (VMD / GLB / VRMA / FBX / NPY / BVH / ANIM / JSON) from the right panel.
 ```
 
 ![Preview](public/preview.png)
-
 
 ## Pipeline
 
@@ -40,7 +40,7 @@ Step4: Press the Export GLB/VRMA Button in the right.
 ↓
 2. Humanoid Solver (Compute joint rotations and root offset)
 ↓
-Output: .glb / .vrma
+Output: .vmd / .glb / .vrma / .fbx / .npy / .bvh / .anim / .json
 ```
 
 ## Quick Start
