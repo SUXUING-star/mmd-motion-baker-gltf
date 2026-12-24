@@ -6,6 +6,11 @@ import { ModelMorphInfo } from '../../types/types';
 import { ExpressionTrack } from '../../utils/expressionTrackEvaluator';
 import { VrmaMetaOptions } from '../../utils/motionExporter';
 import { smoothAnimationClip } from '../../utils/motionSmoother';
+import type {
+  SourceRetargetOptions,
+  SourceSkeletonProfile,
+  TargetPmxProfile,
+} from '../../utils/pointCloudBaker';
 import { VmdExportOptions } from '../../utils/vmdEncoder';
 import { analyzeVmdExpressions, VmdExpressionTrackSummary } from '../../utils/vmdExpressionAnalyzer';
 import { HandSemanticFixController, useHandSemanticFix } from './useHandSemanticFix';
@@ -73,6 +78,10 @@ export interface MmdPipeline {
   sendCleanedFileToBaker: (file: File) => Promise<void>;
   vmdExpressionTracks: VmdExpressionTrackSummary[];
   getFrameVmdExpressions: (frame: number) => Record<string, number>;
+  sourceRetargetOptions: SourceRetargetOptions;
+  updateSourceRetargetOptions: (patch: Partial<SourceRetargetOptions>) => void;
+  sourceProfile: SourceSkeletonProfile | null;
+  targetPmxProfile: TargetPmxProfile | null;
 }
 
 export function useMmdPipeline(
@@ -240,6 +249,10 @@ export function useMmdPipeline(
     getFrameVmdExpressions,
     startBake: baker.startBake,
     loadDefaultDemo: baker.loadDefaultDemo,
+    sourceRetargetOptions: baker.sourceRetargetOptions,
+    updateSourceRetargetOptions: baker.updateSourceRetargetOptions,
+    sourceProfile: baker.sourceProfile,
+    targetPmxProfile: baker.targetPmxProfile,
 
     customPmxFile: files.customPmxFile,
     vmdFile: files.vmdFile,

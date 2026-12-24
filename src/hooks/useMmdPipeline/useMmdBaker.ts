@@ -7,10 +7,18 @@ import { LandmarkData, ModelMorphInfo } from '../../types/types';
 import { bakePure3DLandmarks, BakerResult, loadPmxMeshOnly } from '../../utils/baker';
 import { bakeCameraVmd } from '../../utils/cameraBaker';
 import { extractTargetRestLandmarksFromMesh } from '../../utils/handSemanticFix';
-import { bakePointCloudMotion, isVmdFilename } from '../../utils/pointCloudBaker';
 import {
-  analyzeVmdExpressions,
-  VmdExpressionTrackSummary,
+    bakePointCloudMotion,
+    DEFAULT_SOURCE_RETARGET_OPTIONS,
+    extractTargetPmxProfile,
+    isVmdFilename,
+    SourceRetargetOptions,
+    SourceSkeletonProfile,
+    TargetPmxProfile,
+} from '../../utils/pointCloudBaker';
+import {
+    analyzeVmdExpressions,
+    VmdExpressionTrackSummary,
 } from '../../utils/vmdExpressionAnalyzer';
 
 export type StatusType = 'ready' | 'analyzing' | 'ready_to_export' | 'exporting' | 'error';
@@ -79,8 +87,18 @@ export function useMmdBaker({
   const [processing, setProcessing] = useState<boolean>(false);
   const [sessionVersion, setSessionVersion] = useState<number>(0);
 
+  const [sourceRetargetOptions, setSourceRetargetOptionsState] = useState<SourceRetargetOptions>(
+    DEFAULT_SOURCE_RETARGET_OPTIONS
+  );
+  const [sourceProfile, setSourceProfile] = useState<SourceSkeletonProfile | null>(null);
+  const [targetPmxProfile, setTargetPmxProfile] = useState<TargetPmxProfile | null>(null);
+
   const targetRestLandmarksRef = useRef<Record<string, [number, number, number]> | null>(null);
   const [isVmdMode, setIsVmdMode] = useState<boolean>(true);
+
+  const updateSourceRetargetOptions = useCallback((patch: Partial<SourceRetargetOptions>) => {
+    setSourceRetargetOptionsState((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   const prevFilesChangeRef = useRef(files.changeVersion);
   useEffect(() => {
@@ -99,6 +117,8 @@ export function useMmdBaker({
     targetRestLandmarksRef.current = null;
     setAvailableMorphs([]);
     setVmdExpressionTracks([]);
+    setSourceProfile(null);
+    setTargetPmxProfile(null);
     setProgress(0);
   }, [meshPreviewRef]);
 
@@ -114,7 +134,8 @@ export function useMmdBaker({
         threeBridge.setMmdCamera();
         threeBridge.clearCurrentMesh();
 
-        const result = isVmdFilename(motionTarget)
+        const vmdFlag = isVmdFilename(motionTarget);
+        const result = vmdFlag
           ? await bakePure3DLandmarks(
               pmxTarget,
               motionTarget,
@@ -131,11 +152,17 @@ export function useMmdBaker({
                 setProgress(prog);
                 threeBridge.updateLandmarks(mesh, landmarks);
               },
-              extraFiles
+              extraFiles,
+              sourceRetargetOptions
             );
-        const vmdFlag = isVmdFilename(motionTarget);
+
         setIsVmdMode(vmdFlag);
         targetRestLandmarksRef.current = extractTargetRestLandmarksFromMesh(result.mesh);
+        setTargetPmxProfile(
+          (!vmdFlag && (result.landmarkData as any).targetPmxProfile) ||
+            extractTargetPmxProfile(result.mesh)
+        );
+        setSourceProfile(!vmdFlag ? ((result.landmarkData as any).sourceProfile ?? null) : null);
 
         rawLandmarkDataRef.current = result.landmarkData;
         rawAnimationClipRef.current = result.animation ?? null;
@@ -152,7 +179,7 @@ export function useMmdBaker({
         setProcessing(false);
       }
     },
-    [threeBridge, clearBakeData, meshPreviewRef]
+    [threeBridge, clearBakeData, meshPreviewRef, sourceRetargetOptions]
   );
 
   const bakeCameraRaw = useCallback(
@@ -313,5 +340,9 @@ export function useMmdBaker({
     sessionVersion,
     targetRestLandmarksRef,
     isVmdMode,
+    sourceRetargetOptions,
+    updateSourceRetargetOptions,
+    sourceProfile,
+    targetPmxProfile,
   };
 }

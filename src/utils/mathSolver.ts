@@ -9,7 +9,7 @@ import { ensureQuatContinuity } from '../solvers/mathUtils';
 import { solveSpine } from '../solvers/spineSolver';
 import { HUMANOID_BONES, HumanoidBoneName, StandardBone } from '../types/boneMapping';
 import { LandmarkData, LandmarkFrame } from '../types/types';
-import { LandmarkDataWithSmpl, SmplDirectRotationData } from './pointCloudBaker';
+import type { LandmarkDataWithSmpl, SmplDirectRotationData } from './pointCloudBaker';
 import {
     applyRootPostProcessToSolvedHumanoid,
     LandmarkDataWithPostProcess,
@@ -23,15 +23,59 @@ export interface SolvedHumanoidTracks {
 }
 
 /**
- * 求解单帧完整人体姿态（骨盆平移 + 52 根标准 Humanoid 骨骼局部四元数）。
- * 全解算器共享当前帧的 LandmarkCache 与静态单例 restCache，不做任何平滑或滤波篡改。
- *
- * @param cache - 当前帧关键点缓存组件
- * @param scaleFactor - 骨骼尺度归一化缩放系数
- * @param ankleBaseY - 初始帧双踝基准高度
- * @param restCache - 绑定姿态关键点缓存组件（可选）
- * @returns 骨盆世界坐标与 52 根骨骼局部四元数映射
+ * 稳定估算当前骨架的腿长基准：优先使用静态 Rest Pose，其次采样真实 3D 大+小腿骨链中位数，
+ * 避免第 0 帧恰好处于下蹲/坐姿/腾空时造成全局尺度放大。
  */
+function estimateStableMmdLegSpan(
+  frames: LandmarkFrame[],
+  restCache: LandmarkCache | undefined,
+  f0Cache: LandmarkCache,
+  ankleBaseY: number
+): number {
+  if (restCache && (restCache.has(StandardBone.Hips) || restCache.has(StandardBone.Root))) {
+    const rPelvis = restCache.has(StandardBone.Hips)
+      ? restCache.get(StandardBone.Hips)
+      : restCache.get(StandardBone.Root);
+    const hasL = restCache.has(StandardBone.LeftFoot);
+    const hasR = restCache.has(StandardBone.RightFoot);
+    if (hasL || hasR) {
+      const lY = hasL ? restCache.get(StandardBone.LeftFoot).y : restCache.get(StandardBone.RightFoot).y;
+      const rY = hasR ? restCache.get(StandardBone.RightFoot).y : lY;
+      const span = rPelvis.y - (lY + rY) * 0.5;
+      if (span > 0.5) return span;
+    }
+  }
+
+  const chains: number[] = [];
+  const step = Math.max(1, Math.floor(frames.length / 24));
+  for (let i = 0; i < frames.length; i += step) {
+    const c = new LandmarkCache(frames[i].landmarks);
+    let best = 0;
+    if (c.has(StandardBone.LeftUpperLeg) && c.has(StandardBone.LeftLowerLeg) && c.has(StandardBone.LeftFoot)) {
+      const l =
+        c.get(StandardBone.LeftUpperLeg).distanceTo(c.get(StandardBone.LeftLowerLeg)) +
+        c.get(StandardBone.LeftLowerLeg).distanceTo(c.get(StandardBone.LeftFoot));
+      if (l > best) best = l;
+    }
+    if (c.has(StandardBone.RightUpperLeg) && c.has(StandardBone.RightLowerLeg) && c.has(StandardBone.RightFoot)) {
+      const r =
+        c.get(StandardBone.RightUpperLeg).distanceTo(c.get(StandardBone.RightLowerLeg)) +
+        c.get(StandardBone.RightLowerLeg).distanceTo(c.get(StandardBone.RightFoot));
+      if (r > best) best = r;
+    }
+    if (best > 0.5) chains.push(best);
+  }
+  if (chains.length > 0) {
+    chains.sort((a, b) => a - b);
+    return chains[Math.floor(chains.length / 2)] * 1.05;
+  }
+
+  const pPelvis0 = f0Cache.has(StandardBone.Hips)
+    ? f0Cache.get(StandardBone.Hips)
+    : f0Cache.get(StandardBone.Root, new THREE.Vector3(0, 9.5, 0));
+  return Math.max(0.5, pPelvis0.y - ankleBaseY);
+}
+
 function solveSingleFramePose(
   cache: LandmarkCache,
   scaleFactor: number,
@@ -63,16 +107,6 @@ function solveSingleFramePose(
   };
 }
 
-/**
- * 连续解算动作序列，并在时间轴上保证四元数双重覆盖符号连续化（q 与 -q 对齐同一半球）。
- *
- * @param seqFrames - 连续关键点帧序列
- * @param scaleFactor - 尺度缩放系数
- * @param ankleBaseY - 双踝基准高度
- * @param restCache - 绑定姿态缓存
- * @param initPrevQuats - 初始前驱四元数状态（用于多段序列拼接）
- * @returns 序列骨盆位移、52 根骨骼连续四元数轨迹及末帧状态
- */
 function solveSequenceContinuous(
   seqFrames: LandmarkFrame[],
   scaleFactor: number,
@@ -112,13 +146,6 @@ function solveSequenceContinuous(
   return { hipsArr, quatsArr, lastPrevQuats: prevQuats };
 }
 
-/**
- * 构建 SMPL / SMPL-X 原生局部四元数直通轨道（含有限值校验与符号连续化）。
- *
- * @param frames - 关键点帧序列（仅取时间戳与帧数）
- * @param smplDirect - SMPL 原生局部旋转与骨盆位移数据
- * @returns 标准化后的时间轴、骨盆位移与 52 根骨骼四元数轨道
- */
 function solveSmplDirectTracks(
   frames: LandmarkFrame[],
   smplDirect: SmplDirectRotationData
@@ -177,15 +204,6 @@ function solveSmplDirectTracks(
   return { times, hipsPositions, quatTracksData };
 }
 
-/**
- * 纯数学解算主入口：将点云数据（或 SMPL 原生数据）解算为 52 根标准 Humanoid 骨骼动画轨道。
- * 职责严格限定为“几何/运动学解算 + 符号连续化 + 循环闭环 + Root 空间后处理”，
- * 不包含任何时域平滑或滤波操作（平滑统一由 motionSmoother 预处理完成）。
- *
- * @param data - 点云帧数据（兼容 SMPL 扩展与 Root 后处理配置）
- * @param rootPostProcessOverride - 外部覆盖的根骨骼后处理配置
- * @returns 时间轴 times、骨盆位移 hipsPositions 与 52 根骨骼四元数轨道 quatTracksData
- */
 export function solveAllHumanoidQuaternions(
   data: LandmarkData | LandmarkDataWithPostProcess | LandmarkDataWithSmpl,
   rootPostProcessOverride?: RootPostProcessConfig
@@ -222,14 +240,11 @@ export function solveAllHumanoidQuaternions(
   const restCache = data.restLandmarks ? toLandmarkCache(data.restLandmarks) : undefined;
   const f0Cache = new LandmarkCache(frames[0].landmarks);
 
-  const pPelvis0 = f0Cache.has(StandardBone.Hips)
-    ? f0Cache.get(StandardBone.Hips)
-    : f0Cache.get(StandardBone.Root, new THREE.Vector3(0, 9.5, 0));
   const pLAnkle0Y = f0Cache.get(StandardBone.LeftFoot, new THREE.Vector3(0, 1.0, 0)).y;
   const pRAnkle0Y = f0Cache.get(StandardBone.RightFoot, new THREE.Vector3(0, 1.0, 0)).y;
   const ankleBaseY = (pLAnkle0Y + pRAnkle0Y) * 0.5;
 
-  const mmdLegSpan = Math.max(0.5, pPelvis0.y - ankleBaseY);
+  const mmdLegSpan = estimateStableMmdLegSpan(frames, restCache, f0Cache, ankleBaseY);
   const scaleFactor = 0.87 / mmdLegSpan;
 
   // 3. 循环闭环解算通道
@@ -245,7 +260,7 @@ export function solveAllHumanoidQuaternions(
     return loopResult;
   }
 
-  // 4. 常规序列纯解算通道（零平滑篡改）
+  // 4. 常规序列纯解算通道
   const frameCount = frames.length;
   const times: number[] = frames.map((f) => f.time);
   const hipsPositions = new Array<number>(frameCount * 3);

@@ -98,12 +98,17 @@ export function computeMmdScaleAndClearance(data: LandmarkData): {
   const rAnkle0 = getLmPoint(f0, [StandardBone.RightFoot, 'rightFoot', '右足首'])?.[1] ?? 1.0;
   const ankleBaseY = (lAnkle0 + rAnkle0) * 0.5;
 
-  const mmdLegSpan = Math.max(0.5, pPelvis0Y - ankleBaseY);
-  const scaleFactor = 0.87 / mmdLegSpan;
-
   const rest = data.restLandmarks;
+  const rPelvisY = rest ? getLmPoint(rest, [StandardBone.Hips, 'hips', StandardBone.Root, 'root'])?.[1] : undefined;
   const rLA = getLmPoint(rest, [StandardBone.LeftFoot, 'leftFoot', '左足首'])?.[1];
   const rRA = getLmPoint(rest, [StandardBone.RightFoot, 'rightFoot', '右足首'])?.[1];
+
+  const restLegSpan =
+    rPelvisY !== undefined && (rLA !== undefined || rRA !== undefined)
+      ? rPelvisY - ((rLA ?? rRA)! + (rRA ?? rLA)!) * 0.5
+      : 0;
+  const mmdLegSpan = restLegSpan > 0.5 ? restLegSpan : Math.max(0.5, pPelvis0Y - ankleBaseY);
+  const scaleFactor = 0.87 / mmdLegSpan;
   let ankleClearanceMmd = 0.07 / scaleFactor;
   if (rLA !== undefined || rRA !== undefined) {
     const avg =

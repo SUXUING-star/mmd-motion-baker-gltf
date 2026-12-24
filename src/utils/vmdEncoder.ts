@@ -551,8 +551,6 @@ export async function exportMotionToVMD(
     const pLAnkle0Y = getLmVec3(f0, [StandardBone.LeftFoot, 'leftFoot', '左足首'])?.y ?? 1.0;
     const pRAnkle0Y = getLmVec3(f0, [StandardBone.RightFoot, 'rightFoot', '右足首'])?.y ?? 1.0;
     const ankleBaseY = (pLAnkle0Y + pRAnkle0Y) * 0.5;
-    const mmdLegSpan = Math.max(0.5, pPelvis0.y - ankleBaseY);
-    const solverScaleFactor = 0.87 / mmdLegSpan;
 
     const rLm = json.restLandmarks;
     const rPelvis = getLmVec3(rLm, [StandardBone.Hips, 'hips', StandardBone.Root, 'root']);
@@ -562,6 +560,13 @@ export async function exportMotionToVMD(
     const rRHip = getLmVec3(rLm, [StandardBone.RightUpperLeg, 'rightUpperLeg', '右足']);
     const rRKnee = getLmVec3(rLm, [StandardBone.RightLowerLeg, 'rightLowerLeg', '右ひざ']);
     const rRFoot = getLmVec3(rLm, [StandardBone.RightFoot, 'rightFoot', '右足首']);
+
+    const restSpan =
+      rPelvis && (rLFoot || rRFoot)
+        ? rPelvis.y - ((rLFoot?.y ?? rRFoot!.y) + (rRFoot?.y ?? rLFoot!.y)) * 0.5
+        : 0;
+    const mmdLegSpan = restSpan > 0.5 ? restSpan : Math.max(0.5, pPelvis0.y - ankleBaseY);
+    const solverScaleFactor = 0.87 / mmdLegSpan;
 
     if (rPelvis && rLHip && rLKnee && rLFoot && rRHip && rRKnee && rRFoot) {
       const restHipCenter = new THREE.Vector3().addVectors(rLHip, rRHip).multiplyScalar(0.5);

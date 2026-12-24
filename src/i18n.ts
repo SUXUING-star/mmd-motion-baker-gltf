@@ -270,6 +270,16 @@ const zh = {
   handFixLegendFixed: '修复后',
   handFixLegendContact: '合十/接触',
   handFixLegendCross: '交叉穿模',
+  sourceRigSectionTitle: '源动作身高 / 骨架尺度校准',
+  sourceHeightModeLabel: '源人物身高',
+  sourceHeightAuto: '自动推断源骨骼身高',
+  sourceHeightSmpl: '真人 / SMPL-X (1.72m)',
+  sourceHeightWestern: '欧美高挑体型 (1.85m)',
+  sourceHeightAnime: '纸片人 / 娇小 (1.55m)',
+  sourceHeightCustom: '自定义身高 (m)',
+  retargetScaleToPmxLabel: '按目标 PMX 真实腿长缩放对齐（替代写死 8.7）',
+  sourceVsTargetSummary: (sh: string, sRatio: string, th: string, tLeg: string, tRatio: string) =>
+    `源骨架 ${sh}m (肩/臂 ${sRatio}) → 目标PMX ${th}u (腿长 ${tLeg}u · 肩/臂 ${tRatio})`,
 };
 
 export type I18nTexts = typeof zh;
@@ -544,6 +554,16 @@ const en: I18nTexts = {
   handFixLegendFixed: 'Fixed',
   handFixLegendContact: 'Contact',
   handFixLegendCross: 'Crossing',
+  sourceRigSectionTitle: 'Source Height & Rig Scale Calibration',
+  sourceHeightModeLabel: 'Source Height',
+  sourceHeightAuto: 'Auto-Infer from Skeleton',
+  sourceHeightSmpl: 'Human / SMPL-X (1.72m)',
+  sourceHeightWestern: 'Tall / Western (1.85m)',
+  sourceHeightAnime: 'Anime / Petite (1.55m)',
+  sourceHeightCustom: 'Custom Height (m)',
+  retargetScaleToPmxLabel: 'Scale to Target PMX Leg Span (no hardcoded 8.7)',
+  sourceVsTargetSummary: (sh: string, sRatio: string, th: string, tLeg: string, tRatio: string) =>
+    `Source ${sh}m (Sh/Arm ${sRatio}) → Target PMX ${th}u (Leg ${tLeg}u · Sh/Arm ${tRatio})`,
 };
 
 const ja: I18nTexts = {
@@ -816,6 +836,16 @@ const ja: I18nTexts = {
   handFixLegendFixed: '補正後',
   handFixLegendContact: '接触',
   handFixLegendCross: '交差貫通',
+  sourceRigSectionTitle: 'ソース身長・骨格スケール補正',
+  sourceHeightModeLabel: 'ソース身長',
+  sourceHeightAuto: 'ソース骨格から自動推定',
+  sourceHeightSmpl: '標準人間 / SMPL-X (1.72m)',
+  sourceHeightWestern: '長身・欧米体型 (1.85m)',
+  sourceHeightAnime: 'アニメ・小柄体型 (1.55m)',
+  sourceHeightCustom: 'カスタム身長 (m)',
+  retargetScaleToPmxLabel: 'ターゲット PMX の実脚長に合わせてスケール補正',
+  sourceVsTargetSummary: (sh: string, sRatio: string, th: string, tLeg: string, tRatio: string) =>
+    `ソース ${sh}m (肩/腕 ${sRatio}) → 対象PMX ${th}u (脚長 ${tLeg}u · 肩/腕 ${tRatio})`,
 };
 
 export const I18N: Record<Lang, I18nTexts> = {
