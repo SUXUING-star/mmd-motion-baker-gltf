@@ -46,7 +46,7 @@ Output: .vmd / .glb / .vrma / .fbx / .npy / .bvh / .anim / .json
 ## Quick Start
 
 ```bash
-git clone https://github.com/SUXUING-star/mmd-baker-gltf.git
+git clone https://github.com/SUXUING-star/mmd-motion-baker-gltf.git
 cd mmd-baker-gltf
 npm install
 npm run dev
